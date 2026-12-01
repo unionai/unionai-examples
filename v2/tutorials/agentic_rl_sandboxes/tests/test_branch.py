@@ -1,0 +1,89 @@
+"""Branching mid-trajectory: every branch starts from the same live state, and no branch sees another's.
+
+`DirSandbox` is a directory standing in for a sandbox: `fork()` copies it, as `sb.fork()` copies a running
+sandbox's disk.
+"""
+
+import asyncio
+import contextlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+
+import pytest
+
+import worlds
+
+PREFIXES = ("/work", "/tests", "/logs", "/opt/tools")
+
+
+class DirSandbox:
+    def __init__(self, root: Path):
+        self.root = root
+        self.fs = SimpleNamespace(upload_dir=self._upload_dir)
+
+    def _map(self, s: str) -> str:
+        for p in PREFIXES:
+            if s.startswith(p):
+                return str(self.root) + s
+        return s
+
+    async def _upload_dir(self, src: str, dst: str):
+        shutil.copytree(src, self._map(dst), dirs_exist_ok=True)
+        for f in Path(self._map(dst)).rglob("*"):
+            if f.suffix in (".sh", ".py") and f.is_file():
+                text = f.read_text()
+                for p in PREFIXES:
+                    text = text.replace(f" {p}/", f" {self.root}{p}/")
+                f.write_text(text)
+
+    async def run(self, cmd, check=True, **kwargs):
+        env = {**os.environ, "WORLD_ROOT": f"{self.root}/work/world", "OUTPUT_DIR": f"{self.root}/work/output"}
+        p = subprocess.run(
+            [sys.executable if c == "python3" else self._map(c) for c in cmd], env=env, capture_output=True, text=True
+        )
+        return SimpleNamespace(stdout=p.stdout, stderr=p.stderr, exit_code=p.returncode)
+
+    @contextlib.asynccontextmanager
+    async def fork(self, name: str):
+        child = Path(tempfile.mkdtemp(prefix=f"{name}-"))
+        shutil.copytree(self.root, child, dirs_exist_ok=True)
+        yield DirSandbox(child)
+
+
+@pytest.fixture
+def base(tmp_path):
+    root = tmp_path / "base"
+    (root / "opt/tools").mkdir(parents=True)
+    for f in ("worlds.py", "tools_server.py"):
+        shutil.copy(HERE / f, root / "opt/tools" / f)
+    worlds.write_world_files("northwind", root / "work/world")
+    return DirSandbox(root)
+
+
+def test_branches_share_the_prefix_and_nothing_else(base):
+    import branch
+
+    task = worlds.tasks("northwind")[2]  # restated margin
+    recorded = [
+        {"turn": 0, "name": "list_files", "arguments": {}},
+        {"turn": 1, "name": "search_mail", "arguments": {"query": "restatement"}},
+        {"turn": 2, "name": "add_note", "arguments": {"text": "found the CFO's restatement"}},
+        {"turn": 3, "name": "write_file", "arguments": {"path": "/work/output/memo.md", "text": task.solution}},
+    ]
+    out = {o.name: o for o in asyncio.run(branch.branch_from(base, task, recorded, turn=3))}
+
+    assert out["as_recorded"].reward == 1.0 and out["reference"].reward == 1.0
+    assert out["wrong_source"].reward == 0.0 and out["give_up"].reward == 0.0
+    for name, o in out.items():
+        assert "found the CFO's restatement" in o.notes  # the shared prefix
+        assert f"branch {name}" in o.notes
+        assert all(f"branch {other}" not in o.notes for other in out if other != name)  # isolation
+    assert not (base.root / "work/output/memo.md").exists()  # the base never saw a branch's memo
