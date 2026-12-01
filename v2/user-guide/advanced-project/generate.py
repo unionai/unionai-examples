@@ -51,7 +51,7 @@ llm_env = flyte.TaskEnvironment(
     name="llm-worker",
     secrets=[] if MOCK_MODE else [flyte.Secret(key="openai-api-key", as_env_var="OPENAI_API_KEY")],
     image=flyte.Image.from_debian_base(python_version=(3, 12)).with_pip_packages(
-        "unionai-reuse>=0.1.10",
+        "unionai-reuse>=0.2.0",
         "openai>=1.0.0",
         "pydantic>=2.0.0",
     ),
