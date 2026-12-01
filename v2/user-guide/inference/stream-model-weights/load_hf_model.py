@@ -19,7 +19,7 @@ from flyte.io import Dir
 
 env = flyte.TaskEnvironment(
     name="streamed-embedder",
-    image=flyte.Image.from_debian_base().with_pip_packages("async-lru", "torch", "transformers", "unionai-reuse"),
+    image=flyte.Image.from_debian_base().with_pip_packages("async-lru", "torch", "transformers", "unionai-reuse>=0.2.0"),
     resources=flyte.Resources(cpu=4, memory="8Gi", gpu="L4:1"),
     reusable=flyte.ReusePolicy(replicas=1, concurrency=8),
 )
