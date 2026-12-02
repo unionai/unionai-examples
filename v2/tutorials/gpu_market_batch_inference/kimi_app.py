@@ -150,25 +150,30 @@ def counters():
     return running, tokens
 
 
-last_running, last_tokens, last_progress = 0.0, None, time.time()
+def stop(reason):
+    print(f"WATCHDOG {reason}, stopping vLLM", flush=True)
+    # The serve script then exits, and the container restarts with everything in it.
+    os.kill(pid, signal.SIGKILL)
+    sys.exit(1)
+
+
+# last_progress moves when tokens come out or the server answers idle, so it
+# measures how long a busy server has made no tokens, or how long a started
+# server has not answered at all.
+last_tokens, last_progress = None, time.time()
 while True:
     time.sleep(30)
     try:
         running, tokens = counters()
     except Exception:
-        # Not up yet, or idle when last seen: nothing to stop. Otherwise a
-        # server that stops answering counts as making no progress.
-        if last_tokens is None or last_running == 0:
-            continue
-        running, tokens = last_running, last_tokens
-    last_running = running
+        # Before the first answer the server is still loading.
+        if last_tokens is not None and time.time() - last_progress > stall:
+            stop(f"no answer from /metrics for {stall:.0f}s")
+        continue
     if tokens != last_tokens or running == 0:
         last_tokens, last_progress = tokens, time.time()
     elif time.time() - last_progress > stall:
-        print(f"WATCHDOG no tokens for {stall:.0f}s with {running:.0f} requests running, stopping vLLM", flush=True)
-        # The serve script then exits, and the container restarts with everything in it.
-        os.kill(pid, signal.SIGKILL)
-        sys.exit(1)
+        stop(f"no tokens for {stall:.0f}s with {running:.0f} requests running")
 """
 
 
