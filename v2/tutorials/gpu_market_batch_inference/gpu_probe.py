@@ -2,7 +2,6 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #    "flyte>=2.13.1",
-#    "kubernetes",
 # ]
 # main = "probe"
 # params = ""
@@ -22,17 +21,16 @@ import socket
 
 import flyte
 
-from common import QUEUE, full_node_pod_template, prebuild_and_reexec, with_registry
+from common import QUEUE, prebuild_and_reexec, with_registry
 
 image_spec = with_registry(
     flyte.Image.from_debian_base(python_version=(3, 12)), "batch-driver"
-).with_pip_packages("kubernetes")
+)
 
 env = flyte.TaskEnvironment(
     name="gpu-probe",
     image=os.getenv("BATCH_DRIVER_IMAGE") or image_spec,
-    resources=flyte.Resources(cpu="4", memory="16Gi"),
-    pod_template=full_node_pod_template(),
+    resources=flyte.Resources(cpu="4", memory="16Gi", gpu="MI355X:8"),
     queue=QUEUE,
 )
 

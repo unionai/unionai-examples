@@ -19,8 +19,7 @@ QUEUE = os.getenv("BATCH_QUEUE") or None
 REGISTRY = os.getenv("BATCH_REGISTRY")
 REGISTRY_SECRET = os.getenv("BATCH_REGISTRY_SECRET")
 
-# The market grants whole nodes, so a GPU pod asks for all eight
-# MI355X GPUs.
+# Each market node has eight MI355X GPUs, and a GPU pod takes all of them.
 GPUS_PER_NODE = 8
 
 
@@ -31,24 +30,6 @@ def with_registry(image: flyte.Image, name: str) -> flyte.Image:
             name=name, registry=REGISTRY, registry_secret=REGISTRY_SECRET, extendable=True
         )
     return image.clone(name=name, extendable=True)
-
-
-def full_node_pod_template() -> flyte.PodTemplate:
-    """Request a whole node's AMD GPUs on the task container."""
-    from kubernetes.client import V1Container, V1PodSpec, V1ResourceRequirements
-
-    gpus = {"amd.com/gpu": str(GPUS_PER_NODE)}
-    return flyte.PodTemplate(
-        primary_container_name="primary",
-        pod_spec=V1PodSpec(
-            containers=[
-                V1Container(
-                    name="primary",
-                    resources=V1ResourceRequirements(requests=gpus, limits=gpus),
-                )
-            ],
-        ),
-    )
 
 
 def prebuild_and_reexec(images: dict[str, flyte.Image]) -> None:

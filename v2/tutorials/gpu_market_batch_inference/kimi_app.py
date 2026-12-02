@@ -35,7 +35,6 @@ from kubernetes.client import (
     V1Container,
     V1EmptyDirVolumeSource,
     V1PodSpec,
-    V1ResourceRequirements,
     V1Toleration,
     V1Volume,
     V1VolumeMount,
@@ -163,12 +162,10 @@ while True:
 
 
 def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.app.AppEnvironment:
-    gpus = {"amd.com/gpu": str(GPUS_PER_NODE)}
     pod_spec = V1PodSpec(
         containers=[
             V1Container(
                 name="primary",
-                resources=V1ResourceRequirements(requests=gpus, limits=gpus),
                 volume_mounts=[
                     V1VolumeMount(name="shm", mount_path="/dev/shm"),
                     V1VolumeMount(name="cache", mount_path=CACHE_DIR),
@@ -208,7 +205,7 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
         port=PORT,
         # The node has about 2.7 TiB: the weights volume, the CPU KV cache and
         # what vLLM uses on the host.
-        resources=flyte.Resources(cpu="48", memory="2500Gi", disk="200Gi"),
+        resources=flyte.Resources(cpu="48", memory="2500Gi", disk="200Gi", gpu="MI355X:8"),
         # Not PORT: Knative reserves that name and refuses to create the service.
         env_vars={"VLLM_ROCM_USE_AITER": "1", "SERVE_PORT": str(PORT), "WATCHDOG": WATCHDOG},
         # vLLM checks requests against VLLM_API_KEY.
