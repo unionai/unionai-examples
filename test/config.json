@@ -9,7 +9,8 @@
     ".pytest_cache",
     "test_",
     "_test.py",
-    "templates"
+    "templates",
+    "gpu_market_batch_inference"
   ],
   "required_env_vars": {
     "PYTHONPATH": "."

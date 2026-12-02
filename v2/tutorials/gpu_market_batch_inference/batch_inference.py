@@ -57,7 +57,7 @@ from common import (
 
 VLLM_ROCM_BASE = os.getenv(
     "BATCH_VLLM_BASE",
-    "docker.io/vllm/vllm-openai-rocm:nightly-rocm100-96710245ece8fe57a0df3ea18cdc79cbb8ce93cf",
+    "docker.io/vllm/vllm-openai-rocm:v0.34.0-rocm100",
 )
 SERVER_PORT = 8000
 SERVED_NAME = "model"
