@@ -27,7 +27,9 @@ command, which overrides the entrypoint.
 """
 
 import argparse
+import hashlib
 import os
+import shlex
 
 import flyte
 import flyte.app
@@ -194,8 +196,11 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
         ],
         tolerations=[V1Toleration(key="amd.com/gpu", operator="Exists", effect="NoSchedule")],
     )
+    # The second name identifies the weights, so the batch can key its cache on
+    # what the app serves rather than on its URL. Requests use the first.
+    weights_id = "weights-" + hashlib.sha256(model.encode()).hexdigest()[:16]
     vllm_args = [
-        "--served-model-name", SERVED_NAME,
+        "--served-model-name", SERVED_NAME, weights_id,
         "--host", "0.0.0.0",
         "--port", str(PORT),
         "--tensor-parallel-size", str(GPUS_PER_NODE),
@@ -254,9 +259,7 @@ if __name__ == "__main__":
 
     flyte.init_from_config()
     # Kernels depend on the image and the engine flags, so key the cache on both.
-    import hashlib
-
     key = hashlib.sha256(f"{VLLM_BASE} {a.extra_args}".encode()).hexdigest()[:12]
     compile_remote = a.compile_cache or f"{a.model.rstrip('/')}-compile-cache/{key}"
-    app = flyte.serve(kimi_app(a.model, compile_remote, a.extra_args.split()))
+    app = flyte.serve(kimi_app(a.model, compile_remote, shlex.split(a.extra_args)))
     print(app.url if hasattr(app, "url") else app)

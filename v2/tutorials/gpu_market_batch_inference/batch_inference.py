@@ -38,6 +38,7 @@ import html
 import json
 import os
 import random
+import shlex
 import socket
 import subprocess
 import sys
@@ -244,7 +245,7 @@ async def _start_server(model_path: str, tensor_parallel: int, extra_args: str) 
         "8192",
         "--gpu-memory-utilization",
         "0.92",
-        *extra_args.split(),
+        *shlex.split(extra_args),
     ]
     print("starting vLLM:", " ".join(cmd), flush=True)
     proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
