@@ -78,6 +78,12 @@ SERVE = r"""
 set -euo pipefail
 MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; shift 3
 ts() { echo "STARTUP $(date +%s) $*"; }
+# This script runs as process 1, which ignores SIGTERM unless it handles it, so
+# stopping the app during startup would hold the node until the pod's grace
+# period (an hour) runs out. Until vLLM starts, stop the running step and exit.
+# Long steps run in the background with wait, because bash only runs a trap
+# once the foreground command returns.
+trap 'kill -TERM $(jobs -p) 2>/dev/null; exit 143' TERM INT
 ts container-start
 echo "RDMA devices: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
 # Use the cluster's object store credentials and endpoint when it sets them,
@@ -98,13 +104,15 @@ if [ -f "$DEST/.complete" ] && [ "$(cat "$DEST/.complete")" = "$MODEL" ]; then
 else
   rm -f "$DEST/.complete"
   ts copy-start
-  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$DEST/"
+  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$DEST/" &
+  wait $!
   ts copy-done
   du -sh "$DEST" | sed 's/^/WEIGHTS /'
   echo -n "$MODEL" > "$DEST/.complete"
 fi
 # Compiled kernels from earlier replicas, if any. A miss only means a slower start.
-$S5 cp "${COMPILE_REMOTE%/}/*" "$COMPILE/" >/dev/null 2>&1 || true
+{ $S5 cp "${COMPILE_REMOTE%/}/*" "$COMPILE/" >/dev/null 2>&1 || true; } &
+wait $!
 du -sh "$COMPILE" | sed 's/^/COMPILE-CACHE /'
 ts compile-cache-ready
 export HF_HUB_OFFLINE=1
