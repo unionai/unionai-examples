@@ -78,8 +78,15 @@ MODEL="$1"; HF_REPO="$2"; CACHE="$3"; COMPILE_REMOTE="$4"; shift 4
 ts() { echo "STARTUP $(date +%s) $*"; }
 ts container-start
 echo "RDMA devices: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
-export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
-S5="s5cmd --endpoint-url $FLYTE_AWS_ENDPOINT --numworkers 64 --log error"
+# Use the cluster's object store credentials and endpoint when it sets them,
+# and the default AWS credential chain otherwise.
+if [ -n "${FLYTE_AWS_ACCESS_KEY_ID:-}" ]; then
+  export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="${FLYTE_AWS_SECRET_ACCESS_KEY:-}"
+fi
+if [ -n "${FLYTE_AWS_ENDPOINT:-}" ]; then
+  export AWS_REGION="${AWS_REGION:-auto}"
+fi
+S5="s5cmd ${FLYTE_AWS_ENDPOINT:+--endpoint-url $FLYTE_AWS_ENDPOINT} --numworkers 64 --log error"
 DEST="$CACHE/weights"
 COMPILE="$CACHE/compile"
 mkdir -p "$DEST" "$COMPILE"
