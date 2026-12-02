@@ -468,14 +468,19 @@ async def served_models(endpoint: str, timeout_s: float = 3 * 3600) -> str:
     import httpx
 
     headers = {"Authorization": f"Bearer {os.environ['VLLM_API_KEY']}"}
+    # One deadline for the whole call, so failures after the app looks ready
+    # can't keep a shard waiting past timeout_s.
+    deadline = time.time() + timeout_s
     while True:
-        await wait_for_app(endpoint, timeout_s=timeout_s)
+        await wait_for_app(endpoint, timeout_s=max(deadline - time.time(), 0))
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.get(f"{endpoint}/v1/models", headers=headers)
                 r.raise_for_status()
             return ",".join(sorted(m["id"] for m in r.json()["data"]))
         except httpx.HTTPError:
+            if time.time() > deadline:
+                raise TimeoutError(f"could not read the models {endpoint} serves in {timeout_s / 60:.0f} minutes")
             await asyncio.sleep(20)
 
 
