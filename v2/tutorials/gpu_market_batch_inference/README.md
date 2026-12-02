@@ -119,6 +119,9 @@ uv run batch_app.py --endpoint <app 0 url> <app 1 url> --workload documents --do
 
 - Add `--crash-shard 1` to either batch script to kill shard 1 halfway through
   its first attempt. The retry replays the finished sub-batches and continues.
+  Shards are cached by their prompts, so a repeat run reuses earlier results
+  and nothing crashes; pass a new `--seed` to get fresh prompts. The reports
+  count cached shards separately and leave them out of tokens per second.
 - Stop a Kimi K3 app in the middle of a run and start it again. Its node goes
   away, the app comes back on a new one, and the shards that were sending to it
   pick up where they stopped.
