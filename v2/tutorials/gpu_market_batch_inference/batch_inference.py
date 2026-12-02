@@ -209,7 +209,7 @@ async def serving(model_path: str, tensor_parallel: int, extra_args: str):
 async def _start_server(model_path: str, tensor_parallel: int, extra_args: str) -> None:
     """Stop any server this replica runs, then start vLLM and wait until it answers."""
     if _server_running():
-        print("stopping vLLM to load another configuration", flush=True)
+        print("stopping the previous vLLM server", flush=True)
         _server["proc"].terminate()
         try:
             await asyncio.wait_for(asyncio.to_thread(_server["proc"].wait), timeout=60)
@@ -248,6 +248,10 @@ async def _start_server(model_path: str, tensor_parallel: int, extra_args: str) 
     ]
     print("starting vLLM:", " ".join(cmd), flush=True)
     proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
+    # Record the process before it is ready, with no configuration. If this start
+    # fails or is cancelled, the next one stops it instead of starting a second
+    # server on the same GPUs and port.
+    _server.update(proc=proc, config=None)
 
     async with httpx.AsyncClient() as client:
         while True:
@@ -264,11 +268,7 @@ async def _start_server(model_path: str, tensor_parallel: int, extra_args: str) 
                 pass
             await asyncio.sleep(5)
 
-    _server.update(
-        proc=proc,
-        config=(model_path, tensor_parallel, extra_args),
-        load_seconds=time.time() - start,
-    )
+    _server.update(config=(model_path, tensor_parallel, extra_args), load_seconds=time.time() - start)
     print(f"vLLM ready in {_server['load_seconds']:.0f}s", flush=True)
 
 
@@ -302,7 +302,11 @@ async def generate(prompts: list[dict], max_tokens: int) -> list[dict]:
             "tokens": resp.usage.completion_tokens,
         }
 
-    return list(await asyncio.gather(*(one(p) for p in prompts)))
+    # If one request fails, the task group cancels the rest before the error
+    # leaves this sub-batch, so no request outlives it.
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(one(p)) for p in prompts]
+    return [t.result() for t in tasks]
 
 
 # {{/docs-fragment generate}}

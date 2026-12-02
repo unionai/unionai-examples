@@ -265,7 +265,11 @@ async def generate(endpoint: str, prompts: list[dict], max_tokens: int) -> list[
             "prompt_tokens": resp.usage.prompt_tokens,
         }
 
-    return list(await asyncio.gather(*(one(p) for p in prompts)))
+    # If one request fails, the task group cancels the rest before the error
+    # leaves this sub-batch, so no request outlives it.
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(one(p)) for p in prompts]
+    return [t.result() for t in tasks]
 
 
 async def count_attempt() -> int:
