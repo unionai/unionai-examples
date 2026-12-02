@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte>=2.13.1",
+#    "flyte>=2.13.2",
 # ]
 # main = "probe"
 # params = ""

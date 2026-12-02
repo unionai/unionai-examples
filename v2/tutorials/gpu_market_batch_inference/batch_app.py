@@ -39,6 +39,7 @@ baseline for prefix routing.
 
 import argparse
 import asyncio
+import hashlib
 import html
 import json
 import os
@@ -245,7 +246,8 @@ async def generate(endpoint: str, prompts: list[dict], max_tokens: int) -> list[
         counter.append(len(prompts))
 
     # A dead server drops the connection and the client retries. A stuck one is
-    # stopped by the app's watchdog within minutes, so a request never waits long.
+    # stopped by the app's watchdog within minutes. An app that stays down is
+    # caught by generate_while_up, which stops waiting after SHARD_APP_WAIT_S.
     client = AsyncOpenAI(
         base_url=f"{endpoint}/v1", api_key=os.environ["VLLM_API_KEY"], timeout=900, max_retries=8
     )
@@ -287,8 +289,43 @@ async def count_attempt() -> int:
 SHARD_RETRIES = flyte.RetryStrategy(
     count=20, backoff=flyte.Backoff(base=timedelta(seconds=30), factor=2.0, cap=timedelta(minutes=5))
 )
-# How long a shard waits for its app before giving up its CPU and retrying later.
+# How long a shard waits for its app, at the start or between answers, before
+# giving up its CPU and retrying later.
 SHARD_APP_WAIT_S = 120
+
+
+async def until_app_down(endpoint: str, limit_s: float) -> None:
+    """Return once the app's health check has failed for limit_s seconds in a row."""
+    import httpx
+
+    last_ok = time.time()
+    async with httpx.AsyncClient(timeout=10) as client:
+        while time.time() - last_ok < limit_s:
+            await asyncio.sleep(15)
+            try:
+                if (await client.get(f"{endpoint}/health")).status_code == 200:
+                    last_ok = time.time()
+            except httpx.HTTPError:
+                pass
+
+
+async def generate_while_up(endpoint: str, prompts: list[dict], max_tokens: int) -> list[dict]:
+    """Run one sub-batch, but give up if the app stops answering for SHARD_APP_WAIT_S.
+
+    Long requests on a healthy app can take many minutes, so the request timeout
+    alone can't tell a busy app from a lost one. The error is raised here rather
+    than inside the traced generate, so the retry runs the sub-batch again
+    instead of replaying a recorded failure.
+    """
+    work = asyncio.create_task(generate(endpoint, prompts, max_tokens))
+    down = asyncio.create_task(until_app_down(endpoint, SHARD_APP_WAIT_S))
+    await asyncio.wait({work, down}, return_when=asyncio.FIRST_COMPLETED)
+    if work.done():
+        down.cancel()
+        return work.result()
+    work.cancel()
+    await asyncio.gather(work, return_exceptions=True)
+    raise ConnectionError(f"{endpoint} stopped answering for {SHARD_APP_WAIT_S}s")
 
 
 @shard_env.task(cache="auto", retries=SHARD_RETRIES)
@@ -305,7 +342,7 @@ async def infer_shard(endpoint: str, shard: File, max_tokens: int = 512, crash: 
     results: list[dict] = []
     start = time.time()
     for i, batch in enumerate(batches):
-        results.extend(await generate(endpoint, batch, max_tokens))
+        results.extend(await generate_while_up(endpoint, batch, max_tokens))
         # Demo switch: on the first attempt, kill this shard halfway through.
         # The retry replays the finished sub-batches from their traces.
         if crash and attempt == 1 and i == (len(batches) - 1) // 2:
@@ -427,9 +464,12 @@ async def batch(
     for endpoint, node_prompts in zip(endpoints, route(prompts, len(endpoints), routing, seed=seed)):
         per_node[endpoint] = len(node_prompts)
         for i in range(0, len(node_prompts), shard_size):
-            f = File.new_remote()
+            data = json.dumps(node_prompts[i : i + shard_size]).encode()
+            # Key the shard on its contents, not its new random path, so a later
+            # run with the same prompts reuses cached results.
+            f = File.new_remote(hash_method=hashlib.sha256(data).hexdigest())
             async with f.open("wb") as fh:
-                await fh.write(json.dumps(node_prompts[i : i + shard_size]).encode())
+                await fh.write(data)
             shards.append((endpoint, f))
 
     await asyncio.gather(*(warm_up(e) for e in endpoints))

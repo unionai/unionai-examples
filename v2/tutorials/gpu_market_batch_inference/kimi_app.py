@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte>=2.13.1",
+#    "flyte>=2.13.2",
 #    "kubernetes",
 # ]
 # ///
@@ -40,7 +40,7 @@ from kubernetes.client import (
     V1VolumeMount,
 )
 
-from common import GPUS_PER_NODE
+from common import GPUS_PER_NODE, with_registry
 
 VLLM_BASE = os.getenv("BATCH_VLLM_BASE", "docker.io/vllm/vllm-openai-rocm:kimi-k31-5c14fe8")
 HF_REPO = os.getenv("BATCH_HF_REPO", "moonshotai/Kimi-K3")
@@ -59,8 +59,8 @@ CACHE_SIZE = "1700Gi"
 
 # s5cmd copies many files at once and splits each file into parallel parts.
 image = (
-    flyte.Image.from_base(VLLM_BASE)
-    .clone(name="kimi-vllm", python_version=(3, 12), extendable=True)
+    with_registry(flyte.Image.from_base(VLLM_BASE), "kimi-vllm")
+    .clone(python_version=(3, 12), extendable=True)
     .with_commands(
         [
             # No quotes: the builder passes the command through a shell that drops them.
@@ -211,6 +211,8 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
         # vLLM checks requests against VLLM_API_KEY.
         secrets=flyte.Secret(key="kimi-vllm-api-key", as_env_var="VLLM_API_KEY"),
         scaling=flyte.app.Scaling(replicas=(1, 1)),
+        # The URL is public: vLLM's API key guards the /v1 routes, but /health
+        # and /metrics answer anyone. batch_app.py reads both without the key.
         requires_auth=False,
         cluster_pool=os.getenv("BATCH_CLUSTER_POOL"),
         timeouts=flyte.app.Timeouts(request=3600),
