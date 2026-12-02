@@ -538,9 +538,14 @@ async def batch(
     nodes = []
     for e in endpoints:
         after = await cache_counters(e)
-        d = {k: after[k] - before[e].get(k, 0.0) for k in after if isinstance(after[k], float)}
-        # vLLM's counters start over when its node is replaced, so a run that
-        # spans a restart, or a missing sample, has no meaningful difference.
+        # Only cumulative counters (*_total) have a meaningful difference. They
+        # start over when the app's node is replaced, so a run that spans a
+        # restart, or a missing sample, has no difference to report.
+        d = {
+            k: after[k] - before[e].get(k, 0.0)
+            for k in after
+            if k.endswith("_total") and isinstance(after[k], float)
+        }
         if "error" in before[e] or "error" in after or any(v < 0 for v in d.values()):
             nodes.append(
                 {
