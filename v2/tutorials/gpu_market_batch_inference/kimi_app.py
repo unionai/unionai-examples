@@ -191,11 +191,7 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
         ],
         tolerations=[V1Toleration(key="amd.com/gpu", operator="Exists", effect="NoSchedule")],
     )
-    # The second name identifies the weights, so the batch can key its cache on
-    # what the app serves rather than on its URL. Requests use the first.
-    weights_id = "weights-" + hashlib.sha256(model.encode()).hexdigest()[:16]
-    vllm_args = [
-        "--served-model-name", SERVED_NAME, weights_id,
+    engine_flags = [
         "--host", "0.0.0.0",
         "--port", str(PORT),
         "--tensor-parallel-size", str(GPUS_PER_NODE),
@@ -214,6 +210,14 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
         "--kv-offloading-size", "700",
         *extra_args,
     ]
+    # The second served name identifies the deployment: weights, image and engine
+    # flags. The batch keys its cache on it rather than on the app's URL, so a
+    # redeploy that could change the answers misses the cache. Requests use the
+    # first name.
+    deploy_id = "deploy-" + hashlib.sha256(
+        "\n".join([model, VLLM_BASE, *engine_flags]).encode()
+    ).hexdigest()[:16]
+    vllm_args = ["--served-model-name", SERVED_NAME, deploy_id, *engine_flags]
     return flyte.app.AppEnvironment(
         name=os.getenv("BATCH_APP_NAME", "kimi-k3"),
         image=image,

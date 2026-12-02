@@ -339,8 +339,9 @@ async def infer_shard(
     """Send one shard's prompts to one app.
 
     served_models lists the names the app serves, one of which identifies its
-    weights, so the cache key changes when the app at this URL serves another
-    model. It is only part of the key; the shard doesn't use it.
+    deployment (weights, image and engine flags), so the cache key changes when
+    the app at this URL is redeployed in a way that could change its answers.
+    It is only part of the key; the shard doesn't use it.
     """
     attempt = await count_attempt()
     await wait_for_app(endpoint, timeout_s=SHARD_APP_WAIT_S)
@@ -422,13 +423,17 @@ async def cache_counters(endpoint: str) -> dict[str, float]:
     """vLLM's prefix cache, prompt and generation counters, summed over labels."""
     import httpx
 
-    keep = ("prefix_cache", "prompt_tokens", "generation_tokens", "offload", "kv_")
+    keep = ("prefix_cache", "prompt_tokens", "generation_tokens", "offload", "kv_", "process_start_time")
     out: dict[str, float] = {}
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            text = (await client.get(f"{endpoint}/metrics")).text
+            r = await client.get(f"{endpoint}/metrics")
     except httpx.HTTPError as e:
         return {"error": str(e)}  # type: ignore[dict-item]
+    # A node being replaced can answer with an error page instead of metrics.
+    if r.status_code != 200:
+        return {"error": f"HTTP {r.status_code}"}  # type: ignore[dict-item]
+    text = r.text
     for line in text.splitlines():
         if line.startswith("#") or " " not in line:
             continue
@@ -517,6 +522,30 @@ async def batch(
     await asyncio.gather(*(warm_up(e) for e in endpoints))
     models = {e: await served_models(e) for e in endpoints}
     before = {e: await cache_counters(e) for e in endpoints}
+
+    # vLLM's counters start over when an app's node is replaced. Sampling them
+    # through the run catches that even if they grow back past where they
+    # started, so the per-node report doesn't present a partial count as whole.
+    restarted: set[str] = set()
+    last = {e: c for e, c in before.items() if "error" not in c}
+
+    def started_over(prev: dict[str, float], now: dict[str, float]) -> bool:
+        if prev.get("process_start_time_seconds") != now.get("process_start_time_seconds"):
+            return True
+        return any(now[k] < prev[k] for k in now if k.endswith("_total") and k in prev)
+
+    async def watch_counters() -> None:
+        while True:
+            await asyncio.sleep(30)
+            for e in endpoints:
+                now = await cache_counters(e)
+                if "error" in now:
+                    continue
+                if e in last and started_over(last[e], now):
+                    restarted.add(e)
+                last[e] = now
+
+    watcher = asyncio.create_task(watch_counters())
     start = time.time()
     finished: dict[int, dict] = {}
     outputs: list[File] = []
@@ -535,9 +564,12 @@ async def batch(
     await flyte.report.replace.aio(_render(len(shards), start, finished), do_flush=True)
     # Let every shard finish or run out of retries before failing the batch, so
     # the finished ones are cached and a rerun only redoes the rest.
-    errors = await asyncio.gather(
-        *(run_one(i, e, s) for i, (e, s) in enumerate(shards)), return_exceptions=True
-    )
+    try:
+        errors = await asyncio.gather(
+            *(run_one(i, e, s) for i, (e, s) in enumerate(shards)), return_exceptions=True
+        )
+    finally:
+        watcher.cancel()
     elapsed = time.time() - start
     await flyte.report.replace.aio(_render(len(shards), start, finished), do_flush=True)
     failed = {i: e for i, e in enumerate(errors) if isinstance(e, BaseException)}
@@ -548,15 +580,15 @@ async def batch(
     nodes = []
     for e in endpoints:
         after = await cache_counters(e)
-        # Only cumulative counters (*_total) have a meaningful difference. They
-        # start over when the app's node is replaced, so a run that spans a
-        # restart, or a missing sample, has no difference to report.
-        d = {
-            k: after[k] - before[e].get(k, 0.0)
-            for k in after
-            if k.endswith("_total") and isinstance(after[k], float)
-        }
-        if "error" in before[e] or "error" in after or any(v < 0 for v in d.values()):
+        # Only cumulative counters (*_total) have a meaningful difference, and
+        # only if the app kept running and both samples were read.
+        unusable = (
+            "error" in before[e]
+            or "error" in after
+            or e in restarted
+            or started_over(before[e], after)
+        )
+        if unusable:
             nodes.append(
                 {
                     "endpoint": e,
@@ -566,6 +598,7 @@ async def batch(
                 }
             )
             continue
+        d = {k: after[k] - before[e].get(k, 0.0) for k in after if k.endswith("_total")}
         hits, queries = d.get("vllm:prefix_cache_hits_total", 0.0), d.get("vllm:prefix_cache_queries_total", 0.0)
         nodes.append(
             {

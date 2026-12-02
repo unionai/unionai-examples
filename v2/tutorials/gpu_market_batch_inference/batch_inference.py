@@ -335,7 +335,12 @@ async def count_attempt() -> int:
 
 
 # {{docs-fragment shard}}
-@worker_env.task(cache="auto", retries=10)
+# The cache version covers the task's code but not its image, so salt it with the
+# vLLM image: a shard run on another vLLM build misses the cache.
+@worker_env.task(
+    cache=flyte.Cache(behavior="auto", salt=os.getenv("BATCH_VLLM_IMAGE") or VLLM_ROCM_BASE),
+    retries=10,
+)
 async def infer_shard(
     model: Dir,
     shard: File,
