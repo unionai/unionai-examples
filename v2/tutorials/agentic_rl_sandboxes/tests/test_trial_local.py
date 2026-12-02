@@ -184,3 +184,27 @@ def test_submitting_the_answer_as_an_argument_writes_a_scored_memo(world, tmp_pa
     meta = result.agent_result.metadata
     assert meta["stop_reason"] == "submit" and meta["memo"].endswith(f"Answer: {task.answer}\n")
     assert [c["name"] for c in meta["tool_calls"]] == ["list_files", "submit"]
+
+
+def test_a_tool_result_that_overflows_the_context_is_not_kept(world, tmp_path, monkeypatch):
+    """The trajectory SkyRL trains on never exceeds `max_context`: an observation that doesn't fit ends the
+    trial at the context limit instead of being appended."""
+    import json
+
+    import analyst_agent
+
+    task = worlds.tasks("northwind")[2]
+    call = lambda name, **a: f"<tool_call>\n{json.dumps({'name': name, 'arguments': a})}\n</tool_call>"  # noqa: E731
+    monkeypatch.setattr(analyst_agent, "scripted_turns", lambda memo: [call("search_mail", query="restatement")] * 3)
+
+    full = run_trial(tmp_path, task, None).agent_result.metadata
+    mask = full["tito_loss_mask"]
+    prompt = mask.index(1)
+    first_turn = prompt + mask[prompt:].index(0)  # the prompt and the model's first turn
+    second = first_turn + mask[first_turn:].index(1)  # ... and the first tool result
+    limit = second - 1  # room for the first turn, not for all of its tool result
+    assert limit - prompt >= analyst_agent.MIN_TURN_TOKENS  # the first turn is sampled
+
+    meta = run_trial(tmp_path, task, None, max_context=limit).agent_result.metadata
+    assert meta["stop_reason"] == "context_limit"
+    assert len(meta["tito_tokens"]) <= limit

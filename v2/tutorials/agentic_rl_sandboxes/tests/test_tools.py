@@ -199,3 +199,86 @@ def test_a_dead_tool_server_is_an_infrastructure_failure():
         asyncio.run(tools.call("read_pdf", {"path": "x.pdf"}))
     tools.session = AnswersWithAnError()  # a tool's own error is a result the model sees
     assert asyncio.run(tools.call("read_pdf", {"path": "x.pdf"})) == "error: no such file"
+
+
+# --- failures before and around the agent ------------------------------------------------------------------
+
+
+def test_the_router_wait_ends_before_the_agent_timeout():
+    """A router that stays down must end the trial as an infrastructure failure (retried), not run into the
+    agent's timeout (recorded as a timeout): the wait stops at the trial's deadline, whatever `wait_s` is."""
+    import asyncio
+    import time
+
+    import analyst_agent
+
+    async def resolve():
+        return "http://127.0.0.1:9"  # nothing listens here
+
+    sampler = analyst_agent.RouterSampler(resolve, "policy", "s", seed=0, wait_s=900, deadline=time.monotonic() + 0.5)
+    t0 = time.monotonic()
+    with pytest.raises(ConnectionError):
+        asyncio.run(sampler.sample([1, 2], 8))
+    assert time.monotonic() - t0 < 5
+    assert analyst_agent.ROUTER_DEADLINE_S < worlds.AGENT_TIMEOUT_S
+    assert f"timeout_sec = {worlds.AGENT_TIMEOUT_S}" in worlds.TASK_TOML.format(world_id="w", kind="k")
+
+
+def test_a_tool_server_that_does_not_start_is_an_infrastructure_failure():
+    import asyncio
+    from types import SimpleNamespace
+
+    import analyst_agent
+    from records import InfrastructureError
+
+    class Env:
+        async def exec(self, cmd, **kwargs):
+            failed = "create_connection" in cmd
+            return SimpleNamespace(return_code=1 if failed else 0, stdout="Traceback: port in use", stderr="")
+
+    with pytest.raises(InfrastructureError, match="tool server did not start"):
+        asyncio.run(analyst_agent.MCPTools(Env()).start())
+
+
+def test_an_mcp_connection_that_fails_is_an_infrastructure_failure_and_closes_what_opened(monkeypatch):
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    import analyst_agent
+    from records import InfrastructureError
+
+    closed = []
+
+    @contextlib.asynccontextmanager
+    async def http_client(url):
+        try:
+            yield "read", "write"
+        finally:
+            closed.append(url)
+
+    class FailingSession:
+        def __init__(self, read, write):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def initialize(self):
+            raise OSError("connection reset")
+
+    class Env:
+        async def exec(self, cmd, **kwargs):
+            return SimpleNamespace(return_code=0, stdout="", stderr="")
+
+        def get_tunnel_url(self, port):
+            return "http://sandbox"
+
+    monkeypatch.setattr(analyst_agent, "http_client", http_client)
+    monkeypatch.setattr(analyst_agent, "ClientSession", FailingSession)
+    with pytest.raises(InfrastructureError, match="connection reset"):
+        asyncio.run(analyst_agent.MCPTools(Env()).start())
+    assert closed == ["http://sandbox/mcp"]

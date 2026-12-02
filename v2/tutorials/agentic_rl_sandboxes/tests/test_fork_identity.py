@@ -18,7 +18,8 @@ import judge as judge_module
 import train as T
 import trial as trial_module
 from generator import MemoryLineage, UnionTrialGenerator
-from records import RUBRIC_V2, Rubric
+from records import RUBRIC_V2, EvalResult, Rubric
+from test_train_hooks import task_loop  # noqa: F401  (a fixture)
 from test_replay_identity import TASK_IDENTITY, batch, trial
 
 TASKS = ["northwind-1", "northwind-3", "marlow-2", "marlow-7"]
@@ -59,23 +60,65 @@ def test_under_a_parent_that_takes_the_rubric_every_trial_is_renamed():
     assert not set(names_v1) & set(names_v2)
 
 
-def test_a_fully_async_run_is_not_forked_with_a_new_rubric(monkeypatch):
-    """A fully-async trial's policy version is a hash of the base model and the step, which doesn't see the
-    rubric: a fork's step-2 trials and final evaluation would keep the source run's names and come back from
-    it. So `fork_with_rubric` refuses a fully-async source run."""
-    import ops
+def test_a_fully_async_rubric_fork_gets_its_own_versions_from_step_2():
+    """Under the fully-async trainer a trial's version follows the step, not the rewards, so the rubric has to
+    be in it: otherwise a fork's step-2 trials keep the source run's names and come back from it, trained
+    under the old rubric. Step 1 runs on the base weights under any rubric, so its trials are still reused."""
 
-    reruns = []
-    monkeypatch.setattr(ops.flyte, "rerun", lambda *a, **k: reruns.append((a, k)))
-    monkeypatch.setattr(ops, "run_inputs", lambda run_name: {"fully_async": True, "steps": 2})
-    try:
-        ops.fork_with_rubric("async-run")
-    except ValueError as e:
-        assert "fully_async" in str(e)
-    else:
-        raise AssertionError("forked a fully-async run")
-    assert reruns == []
+    def versions(rubric: Rubric) -> list[str]:
+        g = UnionTrialGenerator(
+            None, MemoryLineage(), T.MODEL, run_seed=0, pad_token_id=0, fully_async=True, rubric=rubric
+        )
+        return [asyncio.run(g.version_for(step)) for step in (1, 2, 3)]
 
-    monkeypatch.setattr(ops, "run_inputs", lambda run_name: {"fully_async": False, "steps": 20})
-    ops.fork_with_rubric("sync-run")
-    assert reruns == [(("sync-run",), {"recover": True, "rubric": RUBRIC_V2})]
+    v1, v2 = versions(Rubric()), versions(RUBRIC_V2)
+    assert v1[0] == v2[0]
+    assert v1[1] != v2[1] and v1[2] != v2[2]
+    assert len(set(v1)) == 3
+
+
+def test_a_fully_async_rubric_fork_gets_its_own_final_evaluation(task_loop):  # noqa: F811  (the fixture)
+    """A fully-async run keeps no reward lineage, so the final evaluation's version must come from the same
+    rubric-aware identity: otherwise a fork's final evaluation replays the source run's."""
+
+    class MemoryStore:
+        async def get(self, name):
+            return None  # no lineage files: a fully-async run
+
+        async def put(self, name, value):
+            pass
+
+    def final_version(rubric: Rubric) -> str:
+        trials = T.Trials(task_loop, {}, rubric, scripted=True, context={})
+        held_out = T.HeldOutEval(trials, MemoryStore(), run_seed=0, samples=1)
+        seen = []
+
+        async def on_vllm(weights, label, step, version, router_file):
+            seen.append(version)
+            return EvalResult(
+                label=label,
+                sampling={},
+                max_turns=1,
+                world="halcyon",
+                step=step,
+                trials=0,
+                mean_reward=0,
+                mean_verifier=0,
+                per_task={},
+            )
+
+        held_out.on_vllm = on_vllm
+        asyncio.run(held_out.after_training("/export", 2))
+        return seen[0]
+
+    assert final_version(Rubric()) != final_version(RUBRIC_V2)
+    assert final_version(Rubric()) == final_version(Rubric())
+
+
+def test_sync_versions_and_fully_async_step_1_are_unchanged():
+    """Pinned: the versions runs before the rubric entered the fully-async hash used, so they still replay."""
+    from generator import initial_version, weights_version
+
+    assert initial_version(T.MODEL, 0) == "24390eb006730d46"
+    assert weights_version(T.MODEL, 0, 1) == "94e58ea5ffd57463"
+    assert weights_version(T.MODEL, 0, 1, RUBRIC_V2) == "94e58ea5ffd57463"

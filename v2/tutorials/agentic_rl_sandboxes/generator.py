@@ -16,7 +16,8 @@ should really run again. So every input is deterministic:
 - `policy_version` is a hash of the run's history: v0 from the base model and run seed, and each next
   version from the previous one plus the step's (trial, reward) pairs. It never resets on resume, and a fork
   with a different rubric (different rewards) gets different versions from step 2 on, while step 1's trials
-  stay the same and are reused;
+  stay the same and are reused. Under the fully-async trainer it is a hash of the base model, the step and,
+  from step 2 on, the rubric (see `weights_version`);
 - the router's address is not an input: trials look it up (see analyst_agent.read_router_url).
 
 This module has no Flyte or Ray imports, so the identity rules can be unit-tested on a laptop.
@@ -33,7 +34,7 @@ from typing import Awaitable, Callable, Optional, Protocol
 
 from skyrl.train.generators.base import GeneratorInterface, TrajectoryID
 
-from records import TrialOutcome, TrialSpec, trial_seed
+from records import Rubric, TrialOutcome, TrialSpec, trial_seed
 
 Dispatch = Callable[[TrialSpec], Awaitable[TrialOutcome]]
 
@@ -65,6 +66,7 @@ class UnionTrialGenerator(GeneratorInterface):
         on_trial_done: Optional[Callable[[int, int], None]] = None,
         pre_step: Optional[Callable[[int, str], Awaitable[None]]] = None,
         fully_async: bool = False,
+        rubric: Optional[Rubric] = None,
     ):
         self.dispatch = dispatch  # runs one trial as a Flyte action (train.Trials.dispatch)
         self.lineage = lineage
@@ -74,6 +76,7 @@ class UnionTrialGenerator(GeneratorInterface):
         self.on_trial_done = on_trial_done  # called after every trial (the mid-step crash injection uses it)
         self.pre_step = pre_step  # called before a step's trials (the held-out eval before training uses it)
         self.fully_async = fully_async  # SkyRL's fully-async trainer: see `weights_version`
+        self.rubric = rubric  # part of a fully-async version from step 2 on: see `weights_version`
         self.history: list[dict] = []
         # Finished trials per step, for `on_trial_done`. Per step, not per call: the fully-async trainer calls
         # `generate` once per prompt group, concurrently, and a step's count spans all of them.
@@ -99,7 +102,7 @@ class UnionTrialGenerator(GeneratorInterface):
         """The policy version a step's trials carry, read from the lineage; v0 for the run's first step. Under
         SkyRL's fully-async trainer, the trainer's weights version instead (see `weights_version`)."""
         if self.fully_async:
-            return weights_version(self.base_model, self.run_seed, step)
+            return weights_version(self.base_model, self.run_seed, step, self.rubric)
         version = await self.lineage.get(step)
         if version is None:
             if step > 1 and await self.lineage.get(step - 1) is not None:
@@ -262,11 +265,22 @@ def next_version(prev: str, outcomes: list[TrialOutcome]) -> str:
     return hashlib.sha256((prev + json.dumps(pairs)).encode()).hexdigest()[:16]
 
 
-def weights_version(base_model: str, run_seed: int, step: int) -> str:
+def weights_version(base_model: str, run_seed: int, step: int, rubric: Optional[Rubric] = None) -> str:
     """Under SkyRL's fully-async trainer, `generate` runs per prompt group, concurrently, while training goes
-    on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards. The
-    version doesn't see the rubric, which is why `ops.fork_with_rubric` refuses a fully-async run."""
-    return hashlib.sha256(f"{initial_version(base_model, run_seed)}|w{step}".encode()).hexdigest()[:16]
+    on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards.
+
+    The weights after step 1 depend on the rewards, and so on the rubric: from step 2 on the rubric is part of
+    the version, so a fork with a new rubric runs its later trials again. Step 1 runs on the base weights under
+    any rubric, so its trials are reused."""
+    weights = f"{initial_version(base_model, run_seed)}|w{step}"
+    if step > 1:
+        weights += f"|{rubric_id(rubric or Rubric())}"
+    return hashlib.sha256(weights.encode()).hexdigest()[:16]
+
+
+def rubric_id(rubric: Rubric) -> str:
+    """A rubric's identity: every field, so two rubrics that share a name but judge differently differ."""
+    return hashlib.sha256(json.dumps(rubric.model_dump(), sort_keys=True).encode()).hexdigest()[:16]
 
 
 class MemoryLineage:

@@ -29,6 +29,7 @@ python ops.py fork <run>
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 import statistics
 import sys
@@ -36,7 +37,6 @@ from pathlib import Path
 
 import flyte
 import flyte.io
-import flyte.remote
 from pydantic import BaseModel
 
 import worlds
@@ -150,9 +150,16 @@ async def evaluate(
     held_out = HeldOutEval(trials, RunStore(flyte.ctx().run_base_dir), 0, samples, max_in_flight=24)
     base = await held_out.on_vllm(model, "base model (vLLM)", 0, "base", "router-base.json")
     label = f"checkpoint step {checkpoint_step} (vLLM)"
-    tuned = await held_out.on_vllm(weights, label, checkpoint_step, f"ckpt-{checkpoint_step}", "router-checkpoint.json")
+    version = checkpoint_version(checkpoint.path, checkpoint_step)
+    tuned = await held_out.on_vllm(weights, label, checkpoint_step, version, "router-checkpoint.json")
     tuned.checkpoint_step = checkpoint_step
     return compare(base, tuned)
+
+
+def checkpoint_version(path: str, step: int) -> str:
+    """The checkpoint's policy version: its step and where it is stored. Trials take the version, not the
+    weights (they reach those through the router), so two checkpoints of the same step need different ones."""
+    return f"ckpt-{step}-{hashlib.sha256(path.encode()).hexdigest()[:12]}"
 
 
 # Two-sided 95% critical values of Student's t, by degrees of freedom (the held-out world has 8 tasks: 7).
@@ -177,19 +184,8 @@ def compare(base: EvalResult, tuned: EvalResult) -> EvalComparison:
 
 def fork_with_rubric(run_name: str, rubric: Rubric = RUBRIC_V2):
     """Retrains from a finished `train` run with a new rubric. Step 1's trials are reused (same names);
-    judging re-runs, and later steps regenerate, since the new rewards change the policy after step 1.
-
-    A `fully_async` run is refused: its trials' policy versions follow the step, not the rewards
-    (generator.weights_version), so a fork's later trials and final evaluation would keep the source run's
-    names and come back from it, trained under the old rubric."""
-    if run_inputs(run_name).get("fully_async"):
-        raise ValueError(f"{run_name} trained with fully_async: a rubric fork would replay its trials, not retrain")
+    judging re-runs, and later steps regenerate, since the new rubric changes the policy after step 1."""
     return flyte.rerun(run_name, recover=True, rubric=rubric)
-
-
-def run_inputs(run_name: str) -> dict:
-    """The inputs a run's root task was called with."""
-    return dict(flyte.remote.Run.get(run_name).inputs())
 
 
 USAGE = """usage: python ops.py               run `smoke`
@@ -202,11 +198,7 @@ def main(argv: list[str]) -> int:
         return 2
     flyte.init_from_config(root_dir=Path(__file__).parent)
     if argv:
-        try:
-            print(fork_with_rubric(argv[1]).url)
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 2
+        print(fork_with_rubric(argv[1]).url)
     else:
         print(flyte.with_runcontext(copy_style="all").run(smoke).url)
     return 0

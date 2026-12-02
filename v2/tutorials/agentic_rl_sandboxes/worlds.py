@@ -344,6 +344,8 @@ if len(sys.argv) > 3:
 print(json.dumps({"reward": 1.0 if ok else 0.0}))
 '''
 
+AGENT_TIMEOUT_S = 600.0  # Harbor stops the agent after this long: a trial that hits it is recorded as a timeout
+
 TASK_TOML = """version = "1.0"
 
 [metadata]
@@ -351,7 +353,7 @@ world = "{world_id}"
 kind = "{kind}"
 
 [agent]
-timeout_sec = 600.0
+timeout_sec = {agent_timeout_s}
 
 [verifier]
 timeout_sec = 120.0
@@ -360,7 +362,7 @@ timeout_sec = 120.0
 network_mode = "no-network"
 cpus = 1
 memory_mb = 2048
-"""
+""".replace("{agent_timeout_s}", str(AGENT_TIMEOUT_S))
 
 
 def write_task_dir(task: Task, root: Path) -> Path:
@@ -479,7 +481,6 @@ def _write_budget_xlsx(f: Facts, path: Path) -> None:
 
 
 def _write_inbox_mbox(f: Facts, path: Path) -> None:
-
     r = _rng("mail", f.world_id)
     domain = f.world_id + ".example.com"
 

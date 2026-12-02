@@ -53,3 +53,14 @@ def test_held_out_eval_keeps_at_most_max_in_flight_trials_running():
 def test_evaluate_takes_a_checkpoint_and_a_sample_count():
     inputs = ops.evaluate.native_interface.inputs
     assert {"checkpoint", "checkpoint_step", "samples", "model", "rubric"} <= set(inputs)
+
+
+def test_a_checkpoint_evaluation_is_named_by_the_checkpoint_not_only_its_step():
+    """Trials don't take the served weights as an input, so the version must name them: otherwise a recovered
+    `evaluate` of another checkpoint from the same step replays the first one's trials."""
+    import ops
+
+    a = ops.checkpoint_version("s3://bucket/run-a/export/global_step_20/policy", 20)
+    b = ops.checkpoint_version("s3://bucket/run-b/export/global_step_20/policy", 20)
+    assert a != b and a.startswith("ckpt-20-")
+    assert a == ops.checkpoint_version("s3://bucket/run-a/export/global_step_20/policy", 20)

@@ -40,7 +40,7 @@ from transformers import AutoTokenizer
 
 import tools_server
 from records import SAMPLING, InfrastructureError
-from worlds import MEMO_PATH, TOOLS_DIR
+from worlds import AGENT_TIMEOUT_S, MEMO_PATH, TOOLS_DIR
 
 try:  # mcp 2.x, which Harbor requires
     from mcp.client.streamable_http import streamable_http_client as http_client
@@ -54,6 +54,9 @@ REPEATED_CALL = "You already made this call; the result is the same."
 CHANGES_STATE = {"write_file", "add_note", "submit"}  # tools whose calls invalidate earlier results
 THINKING = re.compile(r"<think>.*?</think>", re.S)
 
+# How long into a trial the agent may still wait for the router: short of Harbor's agent timeout, so a router
+# that stays down ends the trial as an infrastructure failure (retried) rather than a timeout (scored).
+ROUTER_DEADLINE_S = AGENT_TIMEOUT_S - 60
 MIN_TURN_TOKENS = 64  # stop when less room than this is left in the context for the next turn
 MAX_RESULT_CHARS = 6000  # of a tool's output, in the model's context (the end of it)
 TRANSCRIPT_RESULT_CHARS = 2000  # of a tool's output, in the transcript
@@ -107,15 +110,19 @@ class RouterSampler:
 
     The router's address is looked up, not fixed: when the training task is retried, its router comes
     back at a new address. On a connection error the sampler looks the address up again and backs off,
-    for up to `wait_s`, which covers a trainer reloading its model.
+    for up to `wait_s`, which covers a trainer reloading its model, but never past `deadline` (a
+    `time.monotonic()` value): the trial's own time limit.
     """
 
-    def __init__(self, resolve_url, model: str, session_id: str, seed: int, wait_s: float = 900):
+    def __init__(
+        self, resolve_url, model: str, session_id: str, seed: int, wait_s: float = 900, deadline: float | None = None
+    ):
         self.resolve_url = resolve_url
         self.model = model
         self.seed = seed
         self.turn = 0
         self.wait_s = wait_s
+        self.deadline = deadline
         # Pins all turns of one trial to one engine, so its prefix cache is reused.
         self.client = httpx.AsyncClient(timeout=300, headers={"X-Session-ID": session_id})
         self.url: str | None = None
@@ -134,6 +141,8 @@ class RouterSampler:
         }
         self.turn += 1
         deadline, delay = time.monotonic() + self.wait_s, 2.0
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
         while True:
             try:
                 self.url = self.url or (await self.resolve_url()).rstrip("/")
@@ -144,9 +153,9 @@ class RouterSampler:
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
                     raise
                 if time.monotonic() > deadline:
-                    raise ConnectionError(f"router unreachable for {self.wait_s:.0f}s: {e}") from e
+                    raise ConnectionError(f"router unreachable until the trial's deadline: {e}") from e
                 self.url = None  # look the address up again: the trainer may have restarted
-                await asyncio.sleep(delay)
+                await asyncio.sleep(max(0.0, min(delay, deadline - time.monotonic())))
                 delay = min(delay * 2, 30)
         choice = r.json()["choices"][0]
         ids = choice["token_ids"]
@@ -220,13 +229,18 @@ class MCPTools:
             "    except OSError: time.sleep(0.1)\n"
             "else: raise SystemExit('tool server did not start')\""
         )
+        # The agent hasn't run yet: a tool server that doesn't start is the sandbox's failure, retried, not scored.
         if ready.return_code:
             log = await self.env.exec("cat /tmp/tools.log")
-            raise RuntimeError(f"tool server did not start: {log.stdout}")
+            raise InfrastructureError(f"tool server did not start: {log.stdout}")
         url = self.env.get_tunnel_url(TOOLS_PORT) + "/mcp"
-        read, write, *_ = await self.stack.enter_async_context(http_client(url))
-        self.session = await self.stack.enter_async_context(ClientSession(read, write))
-        await self.session.initialize()
+        try:
+            read, write, *_ = await self.stack.enter_async_context(http_client(url))
+            self.session = await self.stack.enter_async_context(ClientSession(read, write))
+            await self.session.initialize()
+        except Exception as e:
+            await self.stack.aclose()  # whatever opened before the failure
+            raise InfrastructureError(f"tool server unreachable: {type(e).__name__}: {e}") from e
 
     async def call(self, name: str, args: dict) -> str:
         """A tool's errors come back as its result. An error from the MCP connection itself means the tool
@@ -336,7 +350,11 @@ class AnalystAgent(BaseAgent):
                 results = await self.call_tools(calls, turn, trajectory)
                 t_env += time.monotonic() - t0
                 ends_with_eos = bool(ids) and ids[-1] == tok.eos_token_id
-                trajectory.add_context(observation_tokens(tok, results, ends_with_eos, self.thinking))
+                observation = observation_tokens(tok, results, ends_with_eos, self.thinking)
+                if len(trajectory.tokens) + len(observation) > self.max_context:  # never train past the context
+                    stop = "context_limit"
+                    break
+                trajectory.add_context(observation)
             memo = (await environment.exec(f"cat {MEMO_PATH} 2>/dev/null || true")).stdout or ""
         finally:
             if self.tools is not None:
@@ -354,6 +372,7 @@ class AnalystAgent(BaseAgent):
             self.served_model_name,
             session_id=environment.session_id,
             seed=self.seed,
+            deadline=time.monotonic() + ROUTER_DEADLINE_S,  # called as the agent starts: Harbor's clock with it
         )
 
     async def call_tools(self, calls: list[dict], turn: int, trajectory: Trajectory) -> list[str]:

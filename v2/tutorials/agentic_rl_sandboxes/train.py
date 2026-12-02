@@ -233,6 +233,7 @@ def new_generator(
         on_trial_done=crashes.mid_step,
         pre_step=held_out.before_training,
         fully_async=fully_async,
+        rubric=trials.rubric,
     )
 
 
@@ -401,9 +402,14 @@ class HeldOutEval:
         return await self.on_vllm(model, "parity: base weights via vLLM", 0, "parity-base", "router-parity.json")
 
     async def after_training(self, export_dir: str, final_step: int) -> EvalResult:
-        """The final checkpoint, served by vLLM."""
+        """The final checkpoint, served by vLLM. Its version is the policy the last update produced: from the
+        reward lineage, or under the fully-async trainer (no lineage) the weights version, which sees the rubric,
+        so a rubric fork's final evaluation runs again rather than coming back from the source run."""
+        from generator import weights_version  # imports SkyRL: trainer image only
+
         produced = await self.store.get(lineage_file(final_step + 1))  # the policy the last update produced
-        version = produced["version"] if produced else f"w{final_step}"
+        model, rubric = self.trials.agent.model, self.trials.rubric
+        version = produced["version"] if produced else weights_version(model, self.run_seed, final_step + 1, rubric)
         result = await self.on_vllm(export_dir, "after training", final_step, f"final-{version}", "router-final.json")
         result.checkpoint_step = final_step
         await self.remember(result)
