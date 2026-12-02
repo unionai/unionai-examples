@@ -333,7 +333,15 @@ async def generate_while_up(endpoint: str, prompts: list[dict], max_tokens: int)
 
 
 @shard_env.task(cache="auto", retries=SHARD_RETRIES)
-async def infer_shard(endpoint: str, shard: File, max_tokens: int = 512, crash: bool = False) -> File:
+async def infer_shard(
+    endpoint: str, shard: File, max_tokens: int = 512, crash: bool = False, served_models: str = ""
+) -> File:
+    """Send one shard's prompts to one app.
+
+    served_models lists the names the app serves, one of which identifies its
+    weights, so the cache key changes when the app at this URL serves another
+    model. It is only part of the key; the shard doesn't use it.
+    """
     attempt = await count_attempt()
     await wait_for_app(endpoint, timeout_s=SHARD_APP_WAIT_S)
 
@@ -426,22 +434,44 @@ async def cache_counters(endpoint: str) -> dict[str, float]:
     return out
 
 
+async def served_models(endpoint: str) -> str:
+    """The names the app serves, sorted and joined. Waits out a node replacement."""
+    import httpx
+
+    headers = {"Authorization": f"Bearer {os.environ['VLLM_API_KEY']}"}
+    while True:
+        await wait_for_app(endpoint)
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.get(f"{endpoint}/v1/models", headers=headers)
+                r.raise_for_status()
+            return ",".join(sorted(m["id"] for m in r.json()["data"]))
+        except httpx.HTTPError:
+            await asyncio.sleep(20)
+
+
 async def warm_up(endpoint: str) -> None:
-    """A few requests so first-request kernel compilation stays out of the timing."""
-    from openai import AsyncOpenAI
+    """A few requests so first-request kernel compilation stays out of the timing.
+
+    Best effort: if the node is taken back now, the shards wait for the app.
+    """
+    from openai import AsyncOpenAI, OpenAIError
 
     await wait_for_app(endpoint)
     client = AsyncOpenAI(base_url=f"{endpoint}/v1", api_key=os.environ["VLLM_API_KEY"], timeout=1800, max_retries=5)
-    await asyncio.gather(
-        *(
-            client.chat.completions.create(
-                model=SERVED_NAME,
-                messages=[{"role": "user", "content": f"{make_document(-1 - i)}\n\nQuestion: which team owns fact 3?"}],
-                max_tokens=8,
+    try:
+        await asyncio.gather(
+            *(
+                client.chat.completions.create(
+                    model=SERVED_NAME,
+                    messages=[{"role": "user", "content": f"{make_document(-1 - i)}\n\nQuestion: which team owns fact 3?"}],
+                    max_tokens=8,
+                )
+                for i in range(8)
             )
-            for i in range(8)
         )
-    )
+    except OpenAIError as e:
+        print(f"warm-up of {endpoint} failed, continuing: {e}", flush=True)
 
 
 @driver_env.task(report=True)
@@ -477,27 +507,50 @@ async def batch(
             shards.append((endpoint, f))
 
     await asyncio.gather(*(warm_up(e) for e in endpoints))
+    models = {e: await served_models(e) for e in endpoints}
     before = {e: await cache_counters(e) for e in endpoints}
     start = time.time()
     finished: dict[int, dict] = {}
     outputs: list[File] = []
 
     async def run_one(i: int, endpoint: str, shard: File) -> None:
-        out = await infer_shard(endpoint, shard, max_tokens, crash=(i == crash_shard))
+        out = await infer_shard(
+            endpoint, shard, max_tokens, crash=(i == crash_shard), served_models=models[endpoint]
+        )
         async with out.open("rb") as fh:
             finished[i] = json.loads(bytes(await fh.read()))
         outputs.append(out)
         await flyte.report.replace.aio(_render(len(shards), start, finished), do_flush=True)
 
     await flyte.report.replace.aio(_render(len(shards), start, finished), do_flush=True)
-    await asyncio.gather(*(run_one(i, e, s) for i, (e, s) in enumerate(shards)))
+    # Let every shard finish or run out of retries before failing the batch, so
+    # the finished ones are cached and a rerun only redoes the rest.
+    errors = await asyncio.gather(
+        *(run_one(i, e, s) for i, (e, s) in enumerate(shards)), return_exceptions=True
+    )
     elapsed = time.time() - start
     await flyte.report.replace.aio(_render(len(shards), start, finished), do_flush=True)
+    failed = {i: e for i, e in enumerate(errors) if isinstance(e, BaseException)}
+    if failed:
+        detail = "; ".join(f"shard {i}: {e}" for i, e in failed.items())
+        raise RuntimeError(f"{len(failed)} of {len(shards)} shards failed: {detail}")
 
     nodes = []
     for e in endpoints:
         after = await cache_counters(e)
         d = {k: after[k] - before[e].get(k, 0.0) for k in after if isinstance(after[k], float)}
+        # vLLM's counters start over when its node is replaced, so a run that
+        # spans a restart, or a missing sample, has no meaningful difference.
+        if "error" in before[e] or "error" in after or any(v < 0 for v in d.values()):
+            nodes.append(
+                {
+                    "endpoint": e,
+                    "prompts": per_node[e],
+                    "counters": None,
+                    "note": "app restarted or metrics unavailable",
+                }
+            )
+            continue
         hits, queries = d.get("vllm:prefix_cache_hits_total", 0.0), d.get("vllm:prefix_cache_queries_total", 0.0)
         nodes.append(
             {
