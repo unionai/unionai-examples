@@ -112,8 +112,13 @@ driver_env = flyte.TaskEnvironment(
     image=driver_image,
     resources=flyte.Resources(cpu="2", memory="4Gi"),
     queue=QUEUE,
-    # The driver re-imports this module to submit shards; give it the same URIs.
-    env_vars={k: v for k in ("BATCH_VLLM_IMAGE", "BATCH_DRIVER_IMAGE") if (v := os.getenv(k))},
+    # The driver re-imports this module to submit shards; give it the same images
+    # and node limit.
+    env_vars={
+        k: v
+        for k in ("BATCH_VLLM_IMAGE", "BATCH_DRIVER_IMAGE", "BATCH_MAX_NODES")
+        if (v := os.getenv(k))
+    },
     depends_on=[worker_env],
 )
 # {{/docs-fragment envs}}
@@ -185,7 +190,9 @@ async def serving(model_path: str, tensor_parallel: int, extra_args: str):
     """
     config = (model_path, tensor_parallel, extra_args)
     async with _server_changed:
-        while _server_running() and _server["config"] != config and _server["users"] > 0:
+        # Wait out shards on another configuration even if their server has
+        # exited, or they would send their retries to this one's model.
+        while _server["config"] != config and _server["users"] > 0:
             await _server_changed.wait()
         if not (_server_running() and _server["config"] == config):
             await _start_server(*config)
