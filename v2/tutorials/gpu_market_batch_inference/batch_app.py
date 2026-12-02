@@ -49,6 +49,7 @@ from datetime import timedelta
 from contextvars import ContextVar
 
 import flyte
+import flyte.errors
 import flyte.report
 from flyte.io import File
 
@@ -332,6 +333,20 @@ async def generate_while_up(endpoint: str, prompts: list[dict], max_tokens: int)
     raise ConnectionError(f"{endpoint} stopped answering for {SHARD_APP_WAIT_S}s")
 
 
+async def check_deployment(endpoint: str, expected: str) -> None:
+    """Fail the shard if the app at this URL now serves another deployment.
+
+    The shard's cache key names the deployment the driver saw, so results from
+    a different one must not be cached under it. Retrying can't fix that, so
+    the error stops the retries; rerun the batch to pick up the new deployment.
+    """
+    current = await served_models(endpoint, timeout_s=SHARD_APP_WAIT_S)
+    if expected and current != expected:
+        raise flyte.errors.NonRecoverableError(
+            f"{endpoint} now serves {current}, not {expected}; rerun the batch"
+        )
+
+
 @shard_env.task(cache="auto", retries=SHARD_RETRIES)
 async def infer_shard(
     endpoint: str, shard: File, max_tokens: int = 512, crash: bool = False, served_models: str = ""
@@ -355,12 +370,14 @@ async def infer_shard(
     results: list[dict] = []
     start = time.time()
     for i, batch in enumerate(batches):
+        await check_deployment(endpoint, served_models)
         results.extend(await generate_while_up(endpoint, batch, max_tokens))
         # Demo switch: on the first attempt, kill this shard halfway through.
         # The retry replays the finished sub-batches from their traces.
         if crash and attempt == 1 and i == (len(batches) - 1) // 2:
             print(f"crashing after sub-batch {i}", flush=True)
             os._exit(137)
+    await check_deployment(endpoint, served_models)
 
     summary = {
         "attempt": attempt,
@@ -446,13 +463,13 @@ async def cache_counters(endpoint: str) -> dict[str, float]:
     return out
 
 
-async def served_models(endpoint: str) -> str:
+async def served_models(endpoint: str, timeout_s: float = 3 * 3600) -> str:
     """The names the app serves, sorted and joined. Waits out a node replacement."""
     import httpx
 
     headers = {"Authorization": f"Bearer {os.environ['VLLM_API_KEY']}"}
     while True:
-        await wait_for_app(endpoint)
+        await wait_for_app(endpoint, timeout_s=timeout_s)
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.get(f"{endpoint}/v1/models", headers=headers)
