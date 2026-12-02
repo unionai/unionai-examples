@@ -17,6 +17,8 @@ train (GPU node, root of the run) ── build_world ×3 (cached)
                                       (CPU pod + sandbox VM)   (CPU pod, cached, traced)
 ```
 
+[how-it-works.md](how-it-works.md) has the internals and the measurements behind the docs page.
+
 ## Files
 
 | File | What it is |
