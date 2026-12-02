@@ -10,9 +10,10 @@
 
 The weights are about 1.5 TB. At startup the app copies them from object
 storage into a memory-backed volume with many parallel reads, and vLLM loads
-them from there. If the copy from object storage fails, it falls back to
-downloading from Hugging Face. A container restart in the same pod finds the
-weights in place and skips the copy.
+them from there. If the copy fails, the container exits and restarts to try
+again; it never loads weights from anywhere else, since the batch keys its cache
+on the weights path. A container restart in the same pod finds the weights in
+place and skips the copy.
 
 vLLM's compile caches (vLLM, Torch Inductor and Triton) are kept in object
 storage. A new replica downloads them before starting vLLM, and once the
@@ -45,7 +46,6 @@ from kubernetes.client import (
 from common import GPUS_PER_NODE, with_registry
 
 VLLM_BASE = os.getenv("BATCH_VLLM_BASE", "docker.io/vllm/vllm-openai-rocm:kimi-k31-5c14fe8")
-HF_REPO = os.getenv("BATCH_HF_REPO", "moonshotai/Kimi-K3")
 S5CMD_VERSION = "2.3.0"
 S5CMD_URL = (
     f"https://github.com/peak/s5cmd/releases/download/v{S5CMD_VERSION}/s5cmd_{S5CMD_VERSION}_Linux-64bit.tar.gz"
@@ -76,7 +76,7 @@ image = (
 # Each step prints a timestamp, so the log gives the startup breakdown.
 SERVE = r"""
 set -euo pipefail
-MODEL="$1"; HF_REPO="$2"; CACHE="$3"; COMPILE_REMOTE="$4"; shift 4
+MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; shift 3
 ts() { echo "STARTUP $(date +%s) $*"; }
 ts container-start
 echo "RDMA devices: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
@@ -98,13 +98,8 @@ if [ -f "$DEST/.complete" ] && [ "$(cat "$DEST/.complete")" = "$MODEL" ]; then
 else
   rm -f "$DEST/.complete"
   ts copy-start
-  if $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$DEST/"; then
-    ts copy-done-object-storage
-  else
-    ts copy-failed-falling-back-to-hugging-face
-    hf download "$HF_REPO" --local-dir "$DEST" --max-workers 16
-    ts copy-done-hugging-face
-  fi
+  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$DEST/"
+  ts copy-done
   du -sh "$DEST" | sed 's/^/WEIGHTS /'
   echo -n "$MODEL" > "$DEST/.complete"
 fi
@@ -222,7 +217,7 @@ def kimi_app(model: str, compile_remote: str, extra_args: list[str]) -> flyte.ap
     return flyte.app.AppEnvironment(
         name=os.getenv("BATCH_APP_NAME", "kimi-k3"),
         image=image,
-        command=["bash", "-c", SERVE, "serve", model, HF_REPO, CACHE_DIR, compile_remote, *vllm_args],
+        command=["bash", "-c", SERVE, "serve", model, CACHE_DIR, compile_remote, *vllm_args],
         port=PORT,
         # The node has about 2.7 TiB: the weights volume, the CPU KV cache and
         # what vLLM uses on the host.
