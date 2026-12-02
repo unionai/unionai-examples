@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte>=2.13.1",
+#    "flyte>=2.13.2",
 # ]
 # main = "batch"
 # ///
@@ -32,6 +32,8 @@ rather than the hour it takes to stream 1.5 TB through every GPU.
 
 import argparse
 import asyncio
+import contextlib
+import hashlib
 import html
 import json
 import os
@@ -66,6 +68,9 @@ vllm_image_spec = (
     with_registry(flyte.Image.from_base(VLLM_ROCM_BASE), "vllm-rocm")
     # The vLLM ROCm image ships Python 3.12; without this the build targets the local interpreter.
     .clone(python_version=(3, 12), extendable=True).with_pip_packages(
+        # The worker builds Resources(gpu="MI355X:8") when it imports this
+        # module, which needs flyte 2.13.2 or later.
+        "flyte>=2.13.2",
         "flyteplugins-vllm>=2.13.1",
         "unionai-reuse>=0.1.11",
         "openai",
@@ -160,66 +165,104 @@ def make_prompts(n: int, seed: int = 0) -> list[dict]:
 # vLLM server, one per replica
 # ─────────────────────────────────────────────────────────────────────────────
 
-_server: dict = {}
-_server_lock = asyncio.Lock()
+# Replicas are shared across runs, so a run can land on a replica whose server
+# was started with another model or other settings. The server records what it
+# was started with and how many shards are using it, so it is only restarted
+# for a new configuration once those shards are done.
+_server: dict = {"proc": None, "config": None, "users": 0}
+_server_changed = asyncio.Condition()
 
 
-async def ensure_server(model_path: str, tensor_parallel: int, extra_args: str) -> float:
-    """Start vLLM once per replica and return how long the load took."""
-    async with _server_lock:
-        if _server.get("proc") is not None and _server["proc"].poll() is None:
-            return _server["load_seconds"]
+def _server_running() -> bool:
+    return _server["proc"] is not None and _server["proc"].poll() is None
 
-        import httpx
-        from flyteplugins.vllm.model_streamer import engine_args
 
-        start = time.time()
-        args = await engine_args(model_path)
-        cmd = [
-            sys.executable,
-            "-m",
-            "vllm.entrypoints.openai.api_server",
-            "--model",
-            args["model"],
-            "--served-model-name",
-            SERVED_NAME,
-            "--load-format",
-            args["load_format"],
-            "--model-loader-extra-config",
-            json.dumps(args["model_loader_extra_config"]),
-            "--tensor-parallel-size",
-            str(tensor_parallel),
-            "--data-parallel-size",
-            str(GPUS_PER_NODE // tensor_parallel),
-            "--port",
-            str(SERVER_PORT),
-            "--max-model-len",
-            "8192",
-            "--gpu-memory-utilization",
-            "0.92",
-            *extra_args.split(),
-        ]
-        print("starting vLLM:", " ".join(cmd), flush=True)
-        proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
+@contextlib.asynccontextmanager
+async def serving(model_path: str, tensor_parallel: int, extra_args: str):
+    """Use this replica's vLLM server, starting it for this configuration if needed.
 
-        async with httpx.AsyncClient() as client:
-            while True:
-                if proc.poll() is not None:
-                    raise RuntimeError(
-                        f"vLLM exited with code {proc.returncode} while loading"
-                    )
-                try:
-                    if (
-                        await client.get(f"http://localhost:{SERVER_PORT}/health", timeout=5)
-                    ).status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(5)
+    Yields how long the server took to load.
+    """
+    config = (model_path, tensor_parallel, extra_args)
+    async with _server_changed:
+        while _server_running() and _server["config"] != config and _server["users"] > 0:
+            await _server_changed.wait()
+        if not (_server_running() and _server["config"] == config):
+            await _start_server(*config)
+        _server["users"] += 1
+        load_seconds = _server["load_seconds"]
+    try:
+        yield load_seconds
+    finally:
+        async with _server_changed:
+            _server["users"] -= 1
+            _server_changed.notify_all()
 
-        _server.update(proc=proc, load_seconds=time.time() - start)
-        print(f"vLLM ready in {_server['load_seconds']:.0f}s", flush=True)
-        return _server["load_seconds"]
+
+async def _start_server(model_path: str, tensor_parallel: int, extra_args: str) -> None:
+    """Stop any server this replica runs, then start vLLM and wait until it answers."""
+    if _server_running():
+        print("stopping vLLM to load another configuration", flush=True)
+        _server["proc"].terminate()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_server["proc"].wait), timeout=60)
+        except asyncio.TimeoutError:
+            _server["proc"].kill()
+            await asyncio.to_thread(_server["proc"].wait)
+
+    import httpx
+    from flyteplugins.vllm.model_streamer import engine_args
+
+    start = time.time()
+    args = await engine_args(model_path)
+    cmd = [
+        sys.executable,
+        "-m",
+        "vllm.entrypoints.openai.api_server",
+        "--model",
+        args["model"],
+        "--served-model-name",
+        SERVED_NAME,
+        "--load-format",
+        args["load_format"],
+        "--model-loader-extra-config",
+        json.dumps(args["model_loader_extra_config"]),
+        "--tensor-parallel-size",
+        str(tensor_parallel),
+        "--data-parallel-size",
+        str(GPUS_PER_NODE // tensor_parallel),
+        "--port",
+        str(SERVER_PORT),
+        "--max-model-len",
+        "8192",
+        "--gpu-memory-utilization",
+        "0.92",
+        *extra_args.split(),
+    ]
+    print("starting vLLM:", " ".join(cmd), flush=True)
+    proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
+
+    async with httpx.AsyncClient() as client:
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"vLLM exited with code {proc.returncode} while loading"
+                )
+            try:
+                if (
+                    await client.get(f"http://localhost:{SERVER_PORT}/health", timeout=5)
+                ).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(5)
+
+    _server.update(
+        proc=proc,
+        config=(model_path, tensor_parallel, extra_args),
+        load_seconds=time.time() - start,
+    )
+    print(f"vLLM ready in {_server['load_seconds']:.0f}s", flush=True)
 
 
 # Counts the sub-batches a shard invocation actually generates. A replayed trace
@@ -290,7 +333,6 @@ async def infer_shard(
     crash: bool = False,
 ) -> File:
     attempt = await count_attempt()
-    load_seconds = await ensure_server(model.path, tensor_parallel, extra_args)
 
     async with shard.open("rb") as f:
         prompts = json.loads(bytes(await f.read()))
@@ -299,14 +341,15 @@ async def infer_shard(
     generated: list[int] = []
     _generated.set(generated)
     results: list[dict] = []
-    for i, batch in enumerate(batches):
-        results.extend(await generate(batch, max_tokens))
-        # Demo switch: on the first attempt, kill the replica halfway through.
-        # The retry lands on a replica (this one restarted, or another node),
-        # replays the finished sub-batches from their traces and carries on.
-        if crash and attempt == 1 and i == (len(batches) - 1) // 2:
-            print(f"crashing after sub-batch {i}", flush=True)
-            os._exit(137)
+    async with serving(model.path, tensor_parallel, extra_args) as load_seconds:
+        for i, batch in enumerate(batches):
+            results.extend(await generate(batch, max_tokens))
+            # Demo switch: on the first attempt, kill the replica halfway through.
+            # The retry lands on a replica (this one restarted, or another node),
+            # replays the finished sub-batches from their traces and carries on.
+            if crash and attempt == 1 and i == (len(batches) - 1) // 2:
+                print(f"crashing after sub-batch {i}", flush=True)
+                os._exit(137)
 
     summary = {
         "load_seconds": load_seconds,
@@ -420,9 +463,12 @@ async def batch(
     prompts = make_prompts(num_prompts)
     shards = []
     for i in range(0, len(prompts), shard_size):
-        f = File.new_remote()
+        data = json.dumps(prompts[i : i + shard_size]).encode()
+        # Key the shard on its contents, not its new random path, so a later
+        # run with the same prompts reuses cached results.
+        f = File.new_remote(hash_method=hashlib.sha256(data).hexdigest())
         async with f.open("wb") as fh:
-            await fh.write(json.dumps(prompts[i : i + shard_size]).encode())
+            await fh.write(data)
         shards.append(f)
 
     start = time.time()

@@ -35,7 +35,11 @@ There are two ways to run it, depending on the model:
   The cluster pulls the images without credentials, so the packages have to be
   public.
 - For Kimi K3, a secret named `kimi-vllm-api-key` holding the API key the apps
-  check requests against.
+  check requests against. The apps and the batch tasks both read it.
+
+  ```bash
+  flyte create secret kimi-vllm-api-key
+  ```
 
 Check that a node can be scheduled. It should report 8 GPUs; if it stays in
 "waiting for resources", no node is granted.
@@ -78,7 +82,8 @@ serving about 7.5 minutes after its container starts, plus the market's wait
 for a node. If vLLM crashes, its container restarts with the weights still in
 memory, and a watchdog restarts vLLM if it stops producing tokens while
 requests are running. The image is `vllm/vllm-openai-rocm:kimi-k31-5c14fe8`;
-set `BATCH_VLLM_BASE` to use another build.
+set `BATCH_VLLM_BASE` to use another build. The apps get public URLs. The API
+key guards inference, but `/health` and `/metrics` answer without it.
 
 ```bash
 BATCH_APP_NAME=kimi-0 uv run kimi_app.py --model <model path> --extra-args "--max-num-batched-tokens 2048"
@@ -103,7 +108,7 @@ uv run batch_app.py --endpoint <app 0 url> <app 1 url> --workload documents --do
   questions about the same document, go to the same node and run back to back,
   so the node computes each document once. `--routing spread` deals prompts out
   evenly instead. On two nodes, prefix routing ran 4,800 prompts 1.58x faster.
-- Shards are cached and retried, and each sub-batch of 64 is a trace, so a
+- Shards are cached by their prompts and retried, and each sub-batch of 64 is a trace, so a
   retried shard replays its finished sub-batches. A shard whose app stops
   answering gives up after 2 minutes and retries with growing pauses, which
   covers the market replacing a node without holding a CPU the whole time.
