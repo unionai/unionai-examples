@@ -519,9 +519,13 @@ def parse_tool_calls(text: str) -> list[dict]:
     for raw in TOOL_CALL.findall(text):
         try:
             obj = json.loads(raw)
+            if not isinstance(obj, dict):
+                raise TypeError(f"expected an object, got {type(obj).__name__}")
             args = obj.get("arguments") or {}
             if isinstance(args, str):
                 args = json.loads(args)
+            if not isinstance(args, dict):
+                raise TypeError(f"expected `arguments` to be an object, got {type(args).__name__}")
             calls.append({"name": str(obj["name"]), "arguments": {k: str(v) for k, v in args.items()}})
         except (ValueError, KeyError, TypeError) as e:
             calls.append({"name": "_parse_error", "arguments": {"error": f"error: could not parse tool call: {e}"}})

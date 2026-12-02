@@ -75,6 +75,9 @@ class UnionTrialGenerator(GeneratorInterface):
         self.pre_step = pre_step  # called before a step's trials (the held-out eval before training uses it)
         self.fully_async = fully_async  # SkyRL's fully-async trainer: see `weights_version`
         self.history: list[dict] = []
+        # Finished trials per step, for `on_trial_done`. Per step, not per call: the fully-async trainer calls
+        # `generate` once per prompt group, concurrently, and a step's count spans all of them.
+        self.finished: dict[int, int] = defaultdict(int)
 
     async def generate(self, input_batch: dict, disable_tqdm: bool = False) -> dict:
         step = input_batch["batch_metadata"].global_step if input_batch.get("batch_metadata") else 1
@@ -131,10 +134,8 @@ class UnionTrialGenerator(GeneratorInterface):
 
     async def run_trials(self, specs: list[TrialSpec], step: int) -> list[TrialOutcome]:
         """Dispatches every trial at once. A trial lost for good comes back failed instead of raising."""
-        finished = 0
 
         async def one(spec: TrialSpec) -> TrialOutcome:
-            nonlocal finished
             try:
                 outcome = await self.dispatch(spec)
             except Exception as e:  # retries spent: mask, don't fail the step
@@ -145,9 +146,9 @@ class UnionTrialGenerator(GeneratorInterface):
                     failure=failure_kind(e),
                     stop_reason=f"error: {type(e).__name__}",
                 )
-            finished += 1
+            self.finished[step] += 1
             if self.on_trial_done:
-                self.on_trial_done(step, finished)
+                self.on_trial_done(step, self.finished[step])
             return outcome
 
         return list(await asyncio.gather(*(one(s) for s in specs)))
@@ -263,7 +264,8 @@ def next_version(prev: str, outcomes: list[TrialOutcome]) -> str:
 
 def weights_version(base_model: str, run_seed: int, step: int) -> str:
     """Under SkyRL's fully-async trainer, `generate` runs per prompt group, concurrently, while training goes
-    on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards."""
+    on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards. The
+    version doesn't see the rubric, which is why `ops.fork_with_rubric` refuses a fully-async run."""
     return hashlib.sha256(f"{initial_version(base_model, run_seed)}|w{step}".encode()).hexdigest()[:16]
 
 

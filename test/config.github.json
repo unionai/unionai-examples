@@ -9,7 +9,8 @@
     ".pytest_cache",
     "test_",
     "_test.py",
-    ".github"
+    ".github",
+    "agentic_rl_sandboxes/branch.py"
   ],
   "required_env_vars": {
     "PYTHONPATH": ".",

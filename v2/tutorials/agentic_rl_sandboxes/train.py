@@ -31,6 +31,7 @@ asks for becomes a Flyte action, so a crashed or retried trainer gets its finish
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import dataclasses
 import functools
@@ -346,7 +347,7 @@ class HeldOutEval:
         self.samples = samples
         self.max_in_flight = max_in_flight  # at most this many trials at once (None: all of them)
         self.results: list[EvalResult] = []
-        self.before_started = False
+        self.before: Optional[concurrent.futures.Future] = None  # the before-training eval, once started
 
     async def run(self, label: str, step: int, version: str, router_ref: str) -> EvalResult:
         """On the task's loop: every held-out trial against the policy at `router_ref`, no failures injected."""
@@ -380,12 +381,17 @@ class HeldOutEval:
 
     async def before_training(self, step: int, version: str) -> None:
         """The generator's `pre_step` hook, on SkyRL's loop: the base model, on the engines about to generate
-        step 1 (once, however many prompt groups ask)."""
-        if self.samples and step == 1 and not self.before_started:
-            self.before_started = True
+        step 1. It runs once, and every step-1 caller waits for it: under the fully-async trainer each prompt
+        group asks, and one that went ahead could get the weights updated while the eval is still sampling."""
+        if not (self.samples and step == 1):
+            return
+        if self.before is None:  # every caller is on SkyRL's loop: no other caller runs between check and set
             before = self.run("before training", step, version, self.trials.context["router_ref"])
-            result = await on_task_loop(before, self.trials.loop)
+            self.before = asyncio.run_coroutine_threadsafe(before, self.trials.loop)
+            result = await asyncio.wrap_future(self.before)
             print(f"EVAL step={step} {result.model_dump()}", flush=True)
+        else:
+            await asyncio.wrap_future(self.before)
 
     async def parity_check(self) -> EvalResult:
         """The "after" path (a standalone vLLM) on the base weights, once training is done and Ray has released

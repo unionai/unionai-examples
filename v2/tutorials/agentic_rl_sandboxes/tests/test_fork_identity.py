@@ -57,3 +57,25 @@ def test_under_a_parent_that_takes_the_rubric_every_trial_is_renamed():
     names_v1 = asyncio.run(step1_trial_names(ActionID(name=v1, run_name="r1")))
     names_v2 = asyncio.run(step1_trial_names(ActionID(name=v2, run_name="r1")))
     assert not set(names_v1) & set(names_v2)
+
+
+def test_a_fully_async_run_is_not_forked_with_a_new_rubric(monkeypatch):
+    """A fully-async trial's policy version is a hash of the base model and the step, which doesn't see the
+    rubric: a fork's step-2 trials and final evaluation would keep the source run's names and come back from
+    it. So `fork_with_rubric` refuses a fully-async source run."""
+    import ops
+
+    reruns = []
+    monkeypatch.setattr(ops.flyte, "rerun", lambda *a, **k: reruns.append((a, k)))
+    monkeypatch.setattr(ops, "run_inputs", lambda run_name: {"fully_async": True, "steps": 2})
+    try:
+        ops.fork_with_rubric("async-run")
+    except ValueError as e:
+        assert "fully_async" in str(e)
+    else:
+        raise AssertionError("forked a fully-async run")
+    assert reruns == []
+
+    monkeypatch.setattr(ops, "run_inputs", lambda run_name: {"fully_async": False, "steps": 20})
+    ops.fork_with_rubric("sync-run")
+    assert reruns == [(("sync-run",), {"recover": True, "rubric": RUBRIC_V2})]

@@ -36,6 +36,7 @@ from pathlib import Path
 
 import flyte
 import flyte.io
+import flyte.remote
 from pydantic import BaseModel
 
 import worlds
@@ -176,8 +177,19 @@ def compare(base: EvalResult, tuned: EvalResult) -> EvalComparison:
 
 def fork_with_rubric(run_name: str, rubric: Rubric = RUBRIC_V2):
     """Retrains from a finished `train` run with a new rubric. Step 1's trials are reused (same names);
-    judging re-runs, and later steps regenerate, since the new rewards change the policy after step 1."""
+    judging re-runs, and later steps regenerate, since the new rewards change the policy after step 1.
+
+    A `fully_async` run is refused: its trials' policy versions follow the step, not the rewards
+    (generator.weights_version), so a fork's later trials and final evaluation would keep the source run's
+    names and come back from it, trained under the old rubric."""
+    if run_inputs(run_name).get("fully_async"):
+        raise ValueError(f"{run_name} trained with fully_async: a rubric fork would replay its trials, not retrain")
     return flyte.rerun(run_name, recover=True, rubric=rubric)
+
+
+def run_inputs(run_name: str) -> dict:
+    """The inputs a run's root task was called with."""
+    return dict(flyte.remote.Run.get(run_name).inputs())
 
 
 USAGE = """usage: python ops.py               run `smoke`
@@ -190,7 +202,11 @@ def main(argv: list[str]) -> int:
         return 2
     flyte.init_from_config(root_dir=Path(__file__).parent)
     if argv:
-        print(fork_with_rubric(argv[1]).url)
+        try:
+            print(fork_with_rubric(argv[1]).url)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
     else:
         print(flyte.with_runcontext(copy_style="all").run(smoke).url)
     return 0

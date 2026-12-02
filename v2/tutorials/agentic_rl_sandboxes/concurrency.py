@@ -1,3 +1,17 @@
+# /// script
+# requires-python = "==3.12"
+# dependencies = [
+#    "flyte==2.15.1",
+#    "flyteplugins-union==0.26.2",
+#    "harbor==0.27.0",
+#    "mcp==2.3.0",
+#    "transformers==5.16.1",
+#    "anthropic==2.15.0",
+#    "httpx==0.29.0",
+# ]
+# main = "concurrency"
+# params = "trials=16 in_flight=8"
+# ///
 """The trial tier under load: many trials at once, each in its own sandbox forked from a world disk.
 
 The policy is scripted (no GPU, no judge), so this measures only what Union adds around a trial: starting a

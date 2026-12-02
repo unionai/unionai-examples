@@ -87,3 +87,49 @@ def test_branches_share_the_prefix_and_nothing_else(base):
         assert f"branch {name}" in o.notes
         assert all(f"branch {other}" not in o.notes for other in out if other != name)  # isolation
     assert not (base.root / "work/output/memo.md").exists()  # the base never saw a branch's memo
+
+
+def submit_only(task):
+    """A trial that wrote its memo with `submit` alone, at turn 3."""
+    return [
+        {"turn": 0, "name": "list_files", "arguments": {}},
+        {"turn": 1, "name": "search_mail", "arguments": {"query": "restatement"}},
+        {"turn": 2, "name": "add_note", "arguments": {"text": "found the CFO's restatement"}},
+        {"turn": 3, "name": "submit", "arguments": {"answer": task.answer, "memo": task.solution}},
+    ]
+
+
+def test_as_recorded_replays_a_submit_only_answer(base):
+    import branch
+
+    task = worlds.tasks("northwind")[2]
+    out = {o.name: o for o in asyncio.run(branch.branch_from(base, task, submit_only(task), turn=3))}
+    assert out["as_recorded"].reward == 1.0
+    assert out["give_up"].reward == 0.0
+
+
+def test_branching_after_the_submit_keeps_its_memo(base):
+    import branch
+
+    task = worlds.tasks("northwind")[2]
+    out = {o.name: o for o in asyncio.run(branch.branch_from(base, task, submit_only(task), turn=4))}
+    assert out["give_up"].reward == 1.0  # the prefix wrote the memo before the fork
+
+
+def record(trial_id):
+    from records import TrialRecord
+
+    return TrialRecord(trial_id=trial_id, task_id="halcyon-1", sample_index=0, step=0)
+
+
+def test_an_ambiguous_trial_id_is_refused():
+    """The held-out evals before and after training share trial ids (step 0, no policy version in the id):
+    branching one of them must not silently pick whichever record came back first."""
+    import branch
+
+    records = [record("s0-halcyon-1-n0"), record("s0-halcyon-1-n0"), record("s1-northwind-3-n0")]
+    assert branch.pick_trial(records, "s1-northwind-3-n0", "run").trial_id == "s1-northwind-3-n0"
+    with pytest.raises(ValueError, match="2 finished trials"):
+        branch.pick_trial(records, "s0-halcyon-1-n0", "run")
+    with pytest.raises(ValueError, match="no finished trial"):
+        branch.pick_trial(records, "s9-halcyon-1-n0", "run")

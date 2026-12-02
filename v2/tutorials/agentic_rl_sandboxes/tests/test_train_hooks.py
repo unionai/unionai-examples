@@ -215,3 +215,48 @@ def test_a_retried_train_still_reports_the_evaluation_an_earlier_attempt_ran(tas
     asyncio.run(attempt2.run("after training", 20, "final", "s3://run/router-final.json"))
     assert [r.label for r in attempt2.results] == ["after training"]
     assert [r.label for r in asyncio.run(attempt2.all_results())] == ["before training", "after training"]
+
+
+def test_every_step_1_prompt_group_waits_for_the_before_training_eval(task_loop):
+    """Under the fully-async trainer, the prompt groups that ask after the first must not dispatch training
+    trials (and so let the weights change) while the before-training eval is still sampling."""
+    trials = FakeTrials(task_loop)
+    held_out = T.HeldOutEval(trials, store=None, run_seed=0, samples=1)
+    original = trials.run
+
+    async def slow_run(spec, context=None):
+        await asyncio.sleep(0.2)
+        return await original(spec, context)
+
+    trials.run = slow_run
+    evals_done_when_released = []
+
+    async def prompt_group():
+        await held_out.before_training(1, "v1")
+        evals_done_when_released.append(len(held_out.results))
+
+    async def skyrl_loop():
+        await asyncio.gather(*(prompt_group() for _ in range(4)))
+
+    asyncio.run(skyrl_loop())
+    assert evals_done_when_released == [1, 1, 1, 1]
+    assert [r.label for r in held_out.results] == ["before training"]
+
+
+# --- aborted children --------------------------------------------------------------------------------------
+
+
+def test_survive_abort_outlasts_every_attempt_train_gets():
+    """`train` has retries=3: four attempts. If each of the first three aborts the child it had in flight, the
+    fourth still needs a fresh name to run under."""
+    import trial
+
+    attempts = T.train.retries.count + 1
+    aborted = set(range(attempts - 1))  # the names the first attempts' children ran (and lost) under
+
+    async def call(rerun):
+        if rerun in aborted:
+            raise flyte.errors.ActionAbortedError("aborted with the parent's failed attempt")
+        return rerun
+
+    assert asyncio.run(trial.survive_abort(call)) == attempts - 1

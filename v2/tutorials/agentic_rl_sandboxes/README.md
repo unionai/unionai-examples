@@ -116,7 +116,8 @@ flyte run --copy-style all ops.py rescore --run_name <run-name>
 # 5. Or retrain with the new rubric: a fork of the run that reuses step 1's trials (same action names,
 #    since `train` is the run's root and trials don't take the rubric) and regenerates the later steps.
 #    A fork reruns an existing run with one input changed, which `flyte run` can't express, so it is a
-#    small Python entry point (`flyte.rerun(run, recover=True, rubric=...)`).
+#    small Python entry point (`flyte.rerun(run, recover=True, rubric=...)`). It refuses a `--fully_async`
+#    run, whose later trials are named by step rather than by rewards and would come back from the source.
 python ops.py fork <run-name>
 ```
 

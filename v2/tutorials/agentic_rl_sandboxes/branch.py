@@ -1,3 +1,17 @@
+# /// script
+# requires-python = "==3.12"
+# dependencies = [
+#    "flyte==2.15.1",
+#    "flyteplugins-union==0.26.2",
+#    "harbor==0.27.0",
+#    "mcp==2.3.0",
+#    "transformers==5.16.1",
+#    "anthropic==2.15.0",
+#    "httpx==0.29.0",
+# ]
+# main = "branch_trial"
+# params = ""
+# ///
 """What if the agent had done something else at turn t? Fork a trial mid-trajectory and find out.
 
 `branch_trial` takes a finished trial, rebuilds its sandbox as it was before turn `t` (a fresh fork of the
@@ -27,6 +41,7 @@ from pydantic import BaseModel
 
 import worlds
 from envs import RUNTIME, cpu_driver_env
+from records import TrialRecord
 from trial import build_world, finished_trials
 
 
@@ -86,10 +101,11 @@ async def verify(session: Sandbox, task: worlds.Task) -> tuple[float, str]:
 
 
 async def branch_from(base: Sandbox, task: worlds.Task, calls: list[dict], turn: int) -> list[BranchOutcome]:
-    """Replays `calls` before `turn` in `base`, then forks it once per alternative."""
-    for c in [c for c in calls if c["turn"] < turn and c["name"] != "submit"]:
+    """Replays `calls` before `turn` in `base`, then forks it once per alternative. `submit` is replayed like
+    any other call: it writes the memo the verifier scores."""
+    for c in [c for c in calls if c["turn"] < turn]:
         await call_tool(base, c["name"], c["arguments"])
-    rest = [c for c in calls if c["turn"] >= turn and c["name"] != "submit"]
+    rest = [c for c in calls if c["turn"] >= turn]
 
     async def one(name: str, steps: list[dict]) -> BranchOutcome:
         t0 = time.monotonic()
@@ -114,6 +130,20 @@ class BranchResult(BaseModel):
     branches: list[BranchOutcome]
 
 
+def pick_trial(records: list[TrialRecord], trial_id: str, run_name: str) -> TrialRecord:
+    """The one finished trial with this id. A trial id leaves out the policy version, so the held-out evals
+    before and after training share theirs: such an id is refused rather than resolved to either."""
+    matches = [r for r in records if r.trial_id == trial_id]
+    if not matches:
+        raise ValueError(f"no finished trial {trial_id} in run {run_name}")
+    if len(matches) > 1:
+        raise ValueError(
+            f"{trial_id} names {len(matches)} finished trials in run {run_name} (the held-out evals before and "
+            "after training share trial ids): branch a training trial"
+        )
+    return matches[0]
+
+
 @cpu_driver_env.task
 async def branch_trial(run_name: str, trial_id: str, turn: int = 3, runtime: Optional[str] = None) -> BranchResult:
     """Forks a finished trial of `run_name` just before `turn` and scores one copy per alternative.
@@ -121,10 +151,7 @@ async def branch_trial(run_name: str, trial_id: str, turn: int = 3, runtime: Opt
     The base sandbox starts from the trial's world disk and replays the trial's own tool calls up to `turn`;
     `runtime` ("microvm" or "gvisor") defaults to the example's SANDBOX_RUNTIME.
     """
-    records = [r for r in await finished_trials(run_name) if r.trial_id == trial_id]
-    if not records:
-        raise ValueError(f"no finished trial {trial_id} in run {run_name}")
-    rec = records[0]
+    rec = pick_trial(await finished_trials(run_name), trial_id, run_name)
     task = worlds.get_task(rec.task_id)
     world = await build_world(task.world_id, runtime=runtime or RUNTIME)  # cached: the disk the trial forked
     env = sandbox.SandboxEnvironment(

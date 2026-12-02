@@ -165,3 +165,32 @@ def test_step_metrics_average_the_unmasked_rewards_of_trials_that_finished():
     assert out["rollout_metrics"]["generate/mean_reward"] == expected
     assert g.history[-1]["masked_groups"] == 1
     assert out["rewards"] == [0.5] * 4 + [0.0] * 4  # what SkyRL trains on stays masked
+
+
+def test_mid_step_count_accumulates_across_concurrent_prompt_groups():
+    """The fully-async trainer calls `generate` once per prompt group, concurrently. The mid-step crash counts a
+    step's finished trials across all of them, so `crash_after_trials=10` fires with 4 samples per group."""
+    seen = []
+
+    async def dispatch(spec):
+        await asyncio.sleep(0)
+        return outcome(spec.task_id, spec.sample_index)
+
+    g = UnionTrialGenerator(
+        dispatch,
+        MemoryLineage(),
+        "m",
+        run_seed=0,
+        pad_token_id=0,
+        on_trial_done=lambda s, n: seen.append((s, n)),
+        fully_async=True,
+    )
+
+    async def go():
+        groups = ["northwind-1", "northwind-3", "marlow-2", "marlow-7"]
+        await asyncio.gather(*(g.generate(batch([t], 4, 1)) for t in groups))
+        await g.generate(batch(["northwind-1"], 4, 2))
+
+    asyncio.run(go())
+    assert sorted(n for s, n in seen if s == 1) == list(range(1, 17))
+    assert sorted(n for s, n in seen if s == 2) == [1, 2, 3, 4]

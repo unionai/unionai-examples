@@ -146,18 +146,19 @@ async def trial_and_judge(
 
 # {{docs-fragment survive-abort}}
 async def survive_abort(call, max_reruns: int = 3):
-    """Runs `call(rerun)` and, if its action was aborted, runs it again with `rerun + 1`.
+    """Runs `call(rerun)` and, if its action was aborted, runs it again with `rerun + 1`, up to `max_reruns`
+    times after the first call: enough for `train`'s 3 retries, each of which may abort the child once.
 
     When an attempt of a parent task fails by raising, Flyte aborts the children it still had in flight, and an
     aborted action can't run again under its name. `rerun` is one of the child's inputs, so raising it gives
     the child a new name and a fresh start. Children that had finished keep `rerun` 0 and come back as they were.
     """
-    for rerun in range(max_reruns):
+    for rerun in range(max_reruns + 1):
         try:
             return await call(rerun)
         except flyte.errors.ActionAbortedError:
             print(f"RERUN_AFTER_ABORT rerun={rerun + 1}", flush=True)
-    raise InfrastructureError(f"aborted {max_reruns} times")
+    raise InfrastructureError(f"aborted {max_reruns + 1} times")
 
 
 # {{/docs-fragment survive-abort}}

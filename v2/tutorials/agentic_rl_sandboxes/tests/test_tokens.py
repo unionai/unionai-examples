@@ -91,3 +91,20 @@ def test_a_thinking_trial_keeps_the_models_tokens_exactly(tok, tmp_path, monkeyp
     text = tok.decode(tokens)
     assert "<think>\n\n</think>" not in text  # thinking on: the template adds no empty blocks
     assert text.count("<|im_start|>assistant\n<think>\nStep") == len(shown)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[1, 2]",
+        "null",
+        '"a string"',
+        '{"name": "read_pdf", "arguments": [1, 2]}',
+        '{"name": "read_pdf", "arguments": "[1, 2]"}',
+    ],
+)
+def test_a_tool_call_that_is_not_an_object_comes_back_as_a_parse_error(raw):
+    """Valid JSON of the wrong shape is the model's mistake to fix, like malformed JSON: it must not raise."""
+    calls = analyst_agent.parse_tool_calls(f"<tool_call>{raw}</tool_call>")
+    assert [c["name"] for c in calls] == ["_parse_error"]
+    assert calls[0]["arguments"]["error"].startswith("error: could not parse tool call")
