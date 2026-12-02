@@ -2,7 +2,6 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #    "flyte>=2.13.1",
-#    "kubernetes",
 # ]
 # main = "batch"
 # ///
@@ -50,7 +49,6 @@ from flyte.io import Dir, File
 from common import (
     GPUS_PER_NODE,
     QUEUE,
-    full_node_pod_template,
     prebuild_and_reexec,
     with_registry,
 )
@@ -72,13 +70,11 @@ vllm_image_spec = (
         "unionai-reuse>=0.1.11",
         "openai",
         "async-lru",
-        # common.full_node_pod_template builds the pod spec with it at import.
-        "kubernetes",
     )
 )
 driver_image_spec = with_registry(
     flyte.Image.from_debian_base(python_version=(3, 12)), "batch-driver"
-).with_pip_packages("kubernetes")
+)
 
 # `__main__` builds the images without a queue and passes their URIs in, see
 # common.prebuild_and_reexec.
@@ -92,11 +88,11 @@ max_nodes = int(os.getenv("BATCH_MAX_NODES", "2"))
 worker_env = flyte.TaskEnvironment(
     name="vllm-worker",
     image=vllm_image,
-    # The pod gets the whole node, so ask for most of its CPU and memory too.
-    resources=flyte.Resources(cpu="48", memory="1Ti", shm="128Gi"),
+    # The market grants whole nodes, so take all eight GPUs and most of the
+    # node's CPU and memory.
+    resources=flyte.Resources(cpu="48", memory="1Ti", shm="128Gi", gpu="MI355X:8"),
     # AITER is AMD's set of fused kernels for MI300 and MI355X.
     env_vars={"VLLM_ROCM_USE_AITER": "1"},
-    pod_template=full_node_pod_template(),
     queue=QUEUE,
     interruptible=True,
     # One replica per granted node. Several shards share a replica so the
