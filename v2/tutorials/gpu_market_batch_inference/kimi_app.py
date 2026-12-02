@@ -150,14 +150,18 @@ def counters():
     return running, tokens
 
 
-last_tokens, last_progress = None, time.time()
+last_running, last_tokens, last_progress = 0.0, None, time.time()
 while True:
     time.sleep(30)
     try:
         running, tokens = counters()
     except Exception:
-        # Not up yet, or too busy to answer; only a stall with requests running counts.
-        continue
+        # Not up yet, or idle when last seen: nothing to stop. Otherwise a
+        # server that stops answering counts as making no progress.
+        if last_tokens is None or last_running == 0:
+            continue
+        running, tokens = last_running, last_tokens
+    last_running = running
     if tokens != last_tokens or running == 0:
         last_tokens, last_progress = tokens, time.time()
     elif time.time() - last_progress > stall:
