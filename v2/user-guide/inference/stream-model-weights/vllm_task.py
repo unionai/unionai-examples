@@ -21,7 +21,7 @@ from flyteplugins.vllm import DEFAULT_VLLM_IMAGE
 
 env = flyte.TaskEnvironment(
     name="streamed-vllm",
-    image=DEFAULT_VLLM_IMAGE.clone(name="streamed-vllm").with_pip_packages("async-lru", "unionai-reuse"),
+    image=DEFAULT_VLLM_IMAGE.clone(name="streamed-vllm").with_pip_packages("async-lru", "unionai-reuse>=0.2.0"),
     resources=flyte.Resources(cpu=4, memory="16Gi", gpu="L4:1"),
     reusable=flyte.ReusePolicy(replicas=1, concurrency=4),
 )
