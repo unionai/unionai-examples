@@ -39,7 +39,7 @@ from kubernetes.client import (
 )
 
 from common import GPUS_PER_NODE
-from kimi_app import CACHE_DIR, HF_REPO, SERVED_NAME, image
+from kimi_app import CACHE_DIR, SERVED_NAME, image
 
 STATUS_PORT = 8080
 VLLM_PORT = 8000
@@ -54,7 +54,7 @@ CONFIGS = {
 # Copy the weights and compile caches into node memory, then hand over to the driver.
 PRELUDE = r"""
 set -euo pipefail
-MODEL="$1"; HF_REPO="$2"; CACHE="$3"; COMPILE_REMOTE="$4"; DRIVER="$5"; shift 5
+MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; DRIVER="$4"; shift 4
 export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
 S5="s5cmd --endpoint-url $FLYTE_AWS_ENDPOINT --numworkers 64 --log error"
 mkdir -p "$CACHE/weights" "$CACHE/compile" "$CACHE/results"
@@ -63,8 +63,7 @@ mkdir -p "$CACHE/weights" "$CACHE/compile" "$CACHE/results"
 STATUS_PID=$!
 echo "STARTUP $(date +%s) copy-start"
 if [ ! -f "$CACHE/weights/.complete" ]; then
-  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$CACHE/weights/" \
-    || hf download "$HF_REPO" --local-dir "$CACHE/weights" --max-workers 16
+  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$CACHE/weights/"
   echo -n "$MODEL" > "$CACHE/weights/.complete"
 fi
 $S5 cp "${COMPILE_REMOTE%/}/*" "$CACHE/compile/" >/dev/null 2>&1 || true
@@ -298,7 +297,7 @@ def sweep_app(model: str, compile_remote: str, results_remote: str, docs: int, c
         name=os.getenv("BATCH_APP_NAME", "kimi-sweep"),
         image=image,
         command=[
-            "bash", "-c", PRELUDE, "sweep", model, HF_REPO, CACHE_DIR, compile_remote, DRIVER, json.dumps(driver_cfg),
+            "bash", "-c", PRELUDE, "sweep", model, CACHE_DIR, compile_remote, DRIVER, json.dumps(driver_cfg),
         ],
         port=STATUS_PORT,
         # The node has about 2.7 TiB. This covers the weights volume, vLLM's host

@@ -54,7 +54,7 @@ from kubernetes.client import (
 )
 
 from common import GPUS_PER_NODE, QUEUE
-from kimi_app import CACHE_DIR, HF_REPO, SERVED_NAME, VLLM_BASE
+from kimi_app import CACHE_DIR, SERVED_NAME, VLLM_BASE
 from kimi_app import image as kimi_image
 
 MOONCAKE = "mooncake-transfer-engine-rocm==0.3.14"
@@ -451,9 +451,7 @@ async def node(
         ts("copy-start")
         w = f"{CACHE_DIR}/weights"
         sh(f"mkdir -p {w} {CACHE_DIR}/compile {out_dir}")
-        if sh(f"{s5} cp --concurrency 8 --part-size 64 {shlex.quote(model.rstrip('/'))}/* {w}/", check=False):
-            ts("copy-failed-falling-back-to-hugging-face")
-            sh(f"hf download {HF_REPO} --local-dir {w} --max-workers 16")
+        sh(f"{s5} cp --concurrency 8 --part-size 64 {shlex.quote(model.rstrip('/'))}/* {w}/")
         sh(f"{s5} cp {shlex.quote(compile_remote.rstrip('/'))}/* {CACHE_DIR}/compile/ >/dev/null 2>&1", check=False)
         ts("copy-done")
 

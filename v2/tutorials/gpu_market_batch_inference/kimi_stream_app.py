@@ -52,11 +52,11 @@ image = _base.with_commands(
     ]
 )
 
-# Arguments: model, HF repo (unused), cache dir, compile cache, node cache dir ("" for none),
+# Arguments: model, cache dir, compile cache, node cache dir ("" for none),
 # read size in bytes and concurrent reads ("" for the plugin's defaults), vllm args.
 SERVE = r"""
 set -euo pipefail
-MODEL="$1"; CACHE="$3"; COMPILE_REMOTE="$4"; NODE_CACHE="$5"; CHUNK="$6"; CONCURRENCY="$7"; shift 7
+MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; NODE_CACHE="$4"; CHUNK="$5"; CONCURRENCY="$6"; shift 6
 ts() { echo "STARTUP $(date +%s) $*"; }
 ts container-start
 export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
@@ -104,8 +104,8 @@ if __name__ == "__main__":
     key = hashlib.sha256(f"{VLLM_BASE} ".encode()).hexdigest()[:12]
     compile_remote = f"{a.model.rstrip('/')}-compile-cache/{key}"
     base = kimi_app(a.model, compile_remote, [])
-    # kimi_app's command is bash -c SERVE serve <model> <hf repo> <cache> <compile> <vllm args...>.
-    _, _, _, name0, model, hf_repo, cache, compile_, *vllm_args = base.command
+    # kimi_app's command is bash -c SERVE serve <model> <cache> <compile> <vllm args...>.
+    _, _, _, name0, model, cache, compile_, *vllm_args = base.command
     # This app starts vLLM itself, so it has no watchdog to configure.
     env_vars = {k: v for k, v in (base.env_vars or {}).items() if k != "WATCHDOG"}
     app = base.clone_with(
@@ -113,7 +113,7 @@ if __name__ == "__main__":
         image=image,
         env_vars=env_vars,
         command=[
-            "bash", "-c", SERVE, name0, model, hf_repo, cache, compile_,
+            "bash", "-c", SERVE, name0, model, cache, compile_,
             a.node_cache_dir, a.chunk_size, a.max_concurrency, *vllm_args,
         ],
     )
