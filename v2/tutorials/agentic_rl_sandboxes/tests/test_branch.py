@@ -133,3 +133,36 @@ def test_an_ambiguous_trial_id_is_refused():
         branch.pick_trial(records, "s0-halcyon-1-n0", "run")
     with pytest.raises(ValueError, match="no finished trial"):
         branch.pick_trial(records, "s9-halcyon-1-n0", "run")
+
+
+def test_every_wrong_source_memo_fails_the_verifier(tmp_path):
+    """The wrong-source branch shows a wrong answer scoring 0, so its answer must be outside the tolerance:
+    for an answer of 0.0, and for a wide tolerance, too."""
+    import dataclasses
+
+    import branch
+    from test_tools import verifier_reward
+
+    def wrong_memo(task):
+        call = branch.alternatives(task, [])["wrong_source"][0]
+        return call["arguments"]["text"]
+
+    tasks = [t for w in worlds.WORLD_IDS for t in worlds.tasks(w)]
+    numeric = next(t for t in tasks if t.numeric and t.kind != "restated_margin")
+    tasks += [
+        dataclasses.replace(numeric, task_id="wide-tolerance", tolerance=50.0),
+        dataclasses.replace(numeric, task_id="zero-answer", answer="0.0"),
+    ]
+    for task in tasks:
+        memo = tmp_path / f"{task.task_id}.md"
+        memo.write_text(wrong_memo(task))
+        assert verifier_reward(task, memo, tmp_path / task.task_id) == 0.0, (task.task_id, memo.read_text())
+
+
+def test_the_published_wrong_source_answer_is_unchanged():
+    """The branch table on the docs page: the restated-margin task's wrong source is the board deck's 40.2."""
+    import branch
+
+    task = worlds.tasks("northwind")[2]
+    assert task.kind == "restated_margin"
+    assert branch.alternatives(task, [])["wrong_source"][0]["arguments"]["text"].endswith("Answer: 40.2\n")

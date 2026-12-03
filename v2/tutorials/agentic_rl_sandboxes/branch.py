@@ -72,8 +72,10 @@ def alternatives(task: worlds.Task, recorded_rest: list[dict]) -> dict[str, list
     f = worlds.facts(task.world_id)
     if task.kind in ("restated_margin",):
         wrong = f"Using the board deck's margin for {f.restated_region}.\n\nAnswer: {f.margin(f.restated_region, False):.1f}\n"
-    elif task.numeric:
-        wrong = f"Rough estimate from the report.\n\nAnswer: {float(task.answer) * 1.1:.1f}\n"
+    elif task.numeric:  # 10% off, and always outside the tolerance (an answer of 0.0 included)
+        answer = float(task.answer)
+        off = max(0.1 * abs(answer), 2 * task.tolerance + 1)
+        wrong = f"Rough estimate from the report.\n\nAnswer: {answer + off:.1f}\n"
     else:
         wrong = "Best guess.\n\nAnswer: unknown\n"
     return {
