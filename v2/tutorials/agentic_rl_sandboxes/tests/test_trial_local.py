@@ -7,8 +7,10 @@ in a microVM.
 """
 
 import asyncio
+import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -49,7 +51,10 @@ class LocalDirEnvironment(BaseEnvironment):
         await self.ensure_dirs(self._mount_targets(writable_only=True))
 
     async def stop(self, delete: bool):
-        await self.exec("pkill -f 'tools_server.py serve' || true")
+        """Stops what this environment's commands left running (the tool server), and nothing else."""
+        for group in self.__dict__.get("started", []):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGTERM)
 
     def get_tunnel_url(self, port: int) -> str:
         return f"http://127.0.0.1:{port}"
@@ -62,15 +67,26 @@ class LocalDirEnvironment(BaseEnvironment):
             "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
             **(env or {}),
         }
-        p = subprocess.run(
+        # In the sandbox a command starts under the task's workdir (/work); here, under its stand-in. Each
+        # command gets its own process group, so `stop` can end what it left running in the background.
+        with subprocess.Popen(
             ["bash", "-c", _map(command)],
-            cwd=_map(cwd) if cwd else None,
+            cwd=_map(cwd or self.task_env_config.workdir or "/work"),
             env=e,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_sec,
-        )
-        return ExecResult(stdout=p.stdout, stderr=p.stderr, return_code=p.returncode)
+            start_new_session=True,
+        ) as p:
+            try:
+                stdout, stderr = p.communicate(timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                raise
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, 0)  # still has processes: remember it
+            self.__dict__.setdefault("started", []).append(p.pid)
+        return ExecResult(stdout=stdout, stderr=stderr, return_code=p.returncode)
 
     async def upload_file(self, source_path, target_path):
         t = Path(_map(target_path))
@@ -261,3 +277,42 @@ def test_a_submit_that_fails_does_not_end_the_trial(world, tmp_path, monkeypatch
     assert "error" in meta["transcript"][2]["content"]
     assert meta["stop_reason"] == "submit" and meta["turns"] == 2
     assert result.verifier_result.rewards["reward"] == 1.0
+
+
+def local_env(tmp_path) -> "LocalDirEnvironment":
+    from harbor.models.task.config import EnvironmentConfig
+    from harbor.models.trial.paths import TrialPaths
+
+    return LocalDirEnvironment(
+        environment_dir=tmp_path,
+        environment_name="t",
+        session_id="t__env",
+        trial_paths=TrialPaths(trial_dir=tmp_path / "trial"),
+        task_env_config=EnvironmentConfig(),
+    )
+
+
+def test_stopping_the_local_sandbox_leaves_other_tool_servers_running(world, tmp_path):
+    """The test double stops what it started, not every tool server on the machine."""
+    import time
+
+    other = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", "tools_server.py", "serve"], start_new_session=True
+    )
+    try:
+        env = local_env(tmp_path)
+        asyncio.run(env.exec("(nohup sleep 60 > /dev/null 2>&1 &)"))
+        group = env.started[0]
+        asyncio.run(env.stop(delete=True))
+        time.sleep(0.2)
+        assert other.poll() is None, "another tool server was stopped"
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)  # what this environment started is gone
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(other.pid, signal.SIGKILL)
+
+
+def test_a_local_command_starts_where_the_sandboxs_would(world, tmp_path):
+    result = asyncio.run(local_env(tmp_path).exec("pwd"))
+    assert Path(result.stdout.strip()).resolve() == (ROOT / "work").resolve()

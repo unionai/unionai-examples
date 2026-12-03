@@ -128,8 +128,8 @@ class UnionSandboxEnvironment(BaseEnvironment):
         commands run as the sandbox's default user."""
         # A session's commands start under /work; any other directory is entered by the command itself.
         workdir = cwd or self.task_env_config.workdir
-        if workdir:
-            command = f"cd {shlex.quote(workdir)} && {command}"
+        if workdir:  # a directory that's missing fails the whole command: `cd d && a; b` would run `b` elsewhere
+            command = f"cd {shlex.quote(workdir)} || exit 1\n{command}"
         try:
             # `running_session()` is the open session (or InfrastructureError); `_merge_env` is Harbor's: the
             # task's environment variables plus this call's.

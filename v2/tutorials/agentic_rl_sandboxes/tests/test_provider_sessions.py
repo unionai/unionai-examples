@@ -79,3 +79,39 @@ def test_a_started_session_is_closed_on_stop(tmp_path):
 
     asyncio.run(go())
     assert FakeEnv.opened == FakeEnv.closed and len(FakeEnv.opened) == 1
+
+
+# --- exec: a command runs in its working directory or not at all ------------------------------------------
+
+
+class LocalSession:
+    """Runs the provider's bash command on this machine, as the sandbox would."""
+
+    async def run(self, argv, env=None, timeout=None, check=False):
+        import subprocess
+        from types import SimpleNamespace
+
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return SimpleNamespace(stdout=p.stdout, stderr=p.stderr, exit_code=p.returncode, timed_out=False)
+
+
+@pytest.mark.parametrize("command", ["touch a; touch b", "touch a\ntouch b", "touch a || touch b"])
+def test_a_command_whose_directory_is_missing_runs_nowhere(tmp_path, monkeypatch, command):
+    """`cd <dir> && a; b` would run `b` in whatever directory the shell started in."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    env = make_env(tmp_path)
+    env.session = LocalSession()
+    result = asyncio.run(env.exec(command, cwd=str(tmp_path / "missing")))
+    assert result.return_code != 0
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_command_runs_in_its_directory(tmp_path):
+    env = make_env(tmp_path)
+    env.session = LocalSession()
+    (tmp_path / "work").mkdir()
+    result = asyncio.run(env.exec("touch a; pwd", cwd=str(tmp_path / "work")))
+    assert result.return_code == 0 and result.stdout.strip() == str((tmp_path / "work").resolve())
+    assert (tmp_path / "work" / "a").exists()
