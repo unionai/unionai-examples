@@ -126,10 +126,13 @@ python ops.py fork <run-name>
 ## Tests
 
 The tests import SkyRL's generator interface, so they need SkyRL itself (the same pinned commit the trainer
-image uses). `PYTHONPATH=tests` lets one test module import helpers from another.
+image uses). They also write the worlds' PDF, spreadsheet and slide files and read them back, so they need the
+packages the world image has (`WORLD_PACKAGES` in `envs.py`). `PYTHONPATH=tests` lets one test module import
+helpers from another.
 
 ```bash
-uv pip install pytest "skyrl[skyrl-train] @ git+https://github.com/NovaSky-AI/SkyRL@03a1e43b28046fc1cd53f38c0cc82a7c00b0f64f"
+uv pip install pytest "skyrl[skyrl-train] @ git+https://github.com/NovaSky-AI/SkyRL@03a1e43b28046fc1cd53f38c0cc82a7c00b0f64f" \
+  "reportlab==4.4.4" "openpyxl==3.1.5" "python-pptx==1.0.2" "pypdf==6.1.1"
 PYTHONPATH=tests pytest tests/
 ```
 
