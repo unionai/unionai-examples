@@ -136,6 +136,9 @@ uv pip install pytest "skyrl[skyrl-train] @ git+https://github.com/NovaSky-AI/Sk
 PYTHONPATH=tests pytest tests/
 ```
 
+In a local venv, `test_tools_over_mcp` fails and the other tests pass. The tool server needs mcp 1.x, as in the
+sandbox, and the client needs mcp 2.x, and one venv cannot hold both.
+
 `test_replay_identity.py` computes action names with the SDK's own code and checks that a retried
 trainer gets the same trials back in any order, and that a new rubric keeps step 1's trials and replaces
 the later ones. `test_trial_local.py` runs a whole Harbor trial against a local directory standing in for
