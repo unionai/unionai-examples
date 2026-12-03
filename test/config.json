@@ -10,7 +10,8 @@
     "test_",
     "_test.py",
     "templates",
-    "gpu_market_batch_inference"
+    "gpu_market_batch_inference",
+    "swe_gym_sandboxes"
   ],
   "required_env_vars": {
     "PYTHONPATH": "."
