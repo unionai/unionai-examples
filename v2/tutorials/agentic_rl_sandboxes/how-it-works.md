@@ -163,6 +163,8 @@ The 128-trial evaluation is the measure of learning. It served the base Qwen3-4B
 | After 20 steps | 0.46 | 66/128 | 0.75 | 0.63 | 0.13 | 0.88 | 0.32 | 0.71 | 0.14 | 0.09 |
 | Difference | +0.09 | | +0.22 | +0.19 | +0.04 | −0.01 | −0.24 | +0.44 | +0.08 | +0.01 |
 
+We measured these results before a later change to the agent: it now runs a turn's other tool calls before `submit`, and a `submit` that fails no longer ends the trial.
+
 The paired difference over the 8 tasks is +0.09, with a 95% interval of −0.08 to +0.26: a small gain that isn't significant at this size. Six tasks improved, one held, and one, halcyon-5 (the total operating expense), got worse.
 
 The 32-trial evaluations inside the training runs are noisier. Two of them scored the same base weights on the same trials at 0.35 and 0.46, so at that size a before/after difference has to clear about ±0.19. The gains inside both training runs were within that band. The evaluation before training runs on SkyRL's inference engines and the one after on vLLM. `--check_eval_parity` scores the base weights on both; for Qwen3-4B with thinking they agreed within the same interval.

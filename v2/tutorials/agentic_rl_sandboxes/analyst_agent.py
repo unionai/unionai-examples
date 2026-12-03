@@ -51,6 +51,7 @@ TOOLS_PORT = 8000  # where the tool server listens in the sandbox
 
 # How much of each thing is kept. The model's context is small, and the judge reads the tool log.
 REPEATED_CALL = "You already made this call; the result is the same."
+SUBMITTED = "submitted:"  # how a successful `submit` result starts (tools_server.submit)
 CHANGES_STATE = {"write_file", "add_note", "submit"}  # tools whose calls invalidate earlier results
 THINKING = re.compile(r"<think>.*?</think>", re.S)
 
@@ -345,15 +346,17 @@ class AnalystAgent(BaseAgent):
                 if not calls:
                     stop = "final"
                     break
+                # The turn's other calls run first, so a memo written next to `submit` is the one submitted. Then
+                # the first submit: submit(answer, memo) saves the memo; submit() keeps what's there, and isn't run.
                 submits = [c for c in calls if c["name"] == "submit"]
-                if submits:
-                    if submits[0]["arguments"]:  # submit(answer, memo) saves the memo; submit() keeps what's there
-                        await self.call_tools(submits[:1], turn, trajectory)
+                ordered = [c for c in calls if c["name"] != "submit"] + [s for s in submits[:1] if s["arguments"]]
+                t0 = time.monotonic()
+                results = await self.call_tools(ordered, turn, trajectory)
+                t_env += time.monotonic() - t0
+                # A submit the tool rejected comes back to the model as an error, like any other tool's.
+                if submits and (not submits[0]["arguments"] or results[-1].startswith(SUBMITTED)):
                     stop = "submit"
                     break
-                t0 = time.monotonic()
-                results = await self.call_tools(calls, turn, trajectory)
-                t_env += time.monotonic() - t0
                 ends_with_eos = bool(ids) and ids[-1] == tok.eos_token_id
                 observation = observation_tokens(tok, results, ends_with_eos, self.thinking)
                 if len(trajectory.tokens) + len(observation) > self.max_context:  # never train past the context

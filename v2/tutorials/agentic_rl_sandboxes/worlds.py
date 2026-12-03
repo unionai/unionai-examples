@@ -39,6 +39,7 @@ COMPANIES = {
     "marlow": "Marlow & Pike Retail",
 }
 REGIONS = ["North", "South", "East", "West", "Central"]
+PEOPLE = ["Priya Raman", "Tomas Ekholm", "Grace Adeyemi", "Luis Ferreira", "Hana Mori"]
 OPEX_LINES = ["Salaries", "Rent", "Software", "Travel", "Marketing", "Professional fees"]
 MONTHS = ["Jul", "Aug", "Sep"]
 
@@ -94,7 +95,7 @@ def facts(world_id: str) -> Facts:
     restated_cogs = round(cogs[restated] * r.uniform(1.06, 1.15), 1)
     preliminary = round(cogs[restated] * r.uniform(0.9, 0.97), 1)
     opex = {line: [round(r.uniform(80, 900), 1) for _ in MONTHS] for line in OPEX_LINES}
-    cfo, analyst = r.sample(["Priya Raman", "Tomas Ekholm", "Grace Adeyemi", "Luis Ferreira", "Hana Mori"], 2)
+    cfo, analyst = r.sample(PEOPLE, 2)
     return Facts(
         world_id=world_id,
         company=COMPANIES[world_id],
@@ -337,8 +338,9 @@ got = lines[-1].split(":", 1)[1].strip() if lines else ""
 if expected["numeric"]:
     nums = re.findall(r"-?\\d[\\d,]*\\.?\\d*", got.replace("\\u2212", "-"))
     ok = bool(nums) and abs(float(nums[0].replace(",", "")) - float(expected["answer"])) <= expected["tolerance"] + 1e-9
-else:
-    ok = bool(got) and expected["answer"].lower() in got.lower()
+else:  # the expected name, as whole words, and none of the other candidates: listing them all is not an answer
+    named = lambda name: re.search(r"\\b" + re.escape(name.lower()) + r"\\b", got.lower()) is not None
+    ok = named(expected["answer"]) and not any(named(o) for o in expected.get("others", []))
 if len(sys.argv) > 3:
     json.dump({"memo_written": bool(memo), "answer_line": got[:200]}, open(sys.argv[3], "w"))
 print(json.dumps({"reward": 1.0 if ok else 0.0}))
@@ -365,6 +367,15 @@ memory_mb = 2048
 """.replace("{agent_timeout_s}", str(AGENT_TIMEOUT_S))
 
 
+def others(task: Task) -> dict:
+    """For a name answer, the other names it could be: the verifier fails an answer that names any of them."""
+    if task.numeric:
+        return {}
+    pool = REGIONS if task.answer in REGIONS else PEOPLE
+    assert task.answer in pool, task.task_id
+    return {"others": [n for n in pool if n != task.answer]}
+
+
 def write_task_dir(task: Task, root: Path) -> Path:
     """Lays out one task as a Harbor task directory. Pure Python: runs in the trial pod."""
     d = root / task.task_id
@@ -379,7 +390,7 @@ def write_task_dir(task: Task, root: Path) -> Path:
     (d / "tests" / "test.sh").write_text(TEST_SH.format(memo_path=MEMO_PATH))
     (d / "tests" / "check.py").write_text(CHECK_PY)
     (d / "tests" / "expected.json").write_text(
-        json.dumps({"answer": task.answer, "numeric": task.numeric, "tolerance": task.tolerance})
+        json.dumps({"answer": task.answer, "numeric": task.numeric, "tolerance": task.tolerance, **others(task)})
     )
     (d / "rubric.json").write_text(json.dumps({"criteria": task.rubric, "sources": task.sources}, indent=1))
     (d / "solution" / "solve.sh").write_text(

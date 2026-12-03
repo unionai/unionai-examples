@@ -143,3 +143,97 @@ def test_the_judge_cache_ignores_rerun():
 
     assert asyncio.run(key(Rubric(), 0)) == asyncio.run(key(Rubric(), 1))
     assert asyncio.run(key(Rubric(), 0)) != asyncio.run(key(RUBRIC_V2, 0))
+
+
+# --- the training settings: a recovery with another lr or LoRA rank must not replay trials after an update ---
+
+def outcomes():
+    from records import TrialOutcome
+
+    return [
+        TrialOutcome(trial_id="t1", task_id="northwind-1", sample_index=0, reward=0.5),
+        TrialOutcome(trial_id="t2", task_id="northwind-1", sample_index=1, reward=0.0, failure="infra"),
+    ]
+
+
+def test_at_the_default_lr_and_lora_rank_every_version_is_unchanged():
+    """Pinned: the versions from before the training settings entered them. At the defaults the settings add
+    nothing, so every finished run still replays."""
+    from generator import initial_version, next_version, training_id, weights_version
+
+    assert training_id() == "" and training_id(lr=1e-6, lora_rank=0) == ""
+    v0 = initial_version(T.MODEL, 0)
+    assert next_version(v0, outcomes(), training_id()) == "e4a811970b1b8be2"
+    assert [weights_version(T.MODEL, 0, s, Rubric(), training_id()) for s in (1, 2)] == [
+        "8619159f84a68e73",
+        "16b32622e7b0888d",
+    ]
+
+
+def test_the_defaults_are_trains_defaults():
+    import inspect
+
+    from generator import TRAINING_DEFAULTS
+
+    params = inspect.signature(T.train.func).parameters
+    assert {k: params[k].default for k in TRAINING_DEFAULTS} == TRAINING_DEFAULTS
+
+
+def test_another_lr_or_lora_rank_changes_the_versions_after_an_update():
+    """Synchronous: step 1 runs on the base weights under any settings; the policy after it depends on them."""
+    from generator import initial_version, next_version, training_id
+
+    v0 = initial_version(T.MODEL, 0)
+    default = next_version(v0, outcomes(), training_id())
+    for changed in (training_id(lr=2e-6), training_id(lora_rank=32)):
+        assert changed and next_version(v0, outcomes(), changed) != default
+    assert training_id(lr=2e-6) != training_id(lora_rank=32)
+
+
+def test_a_sync_generator_carries_the_training_settings_into_its_lineage():
+    from generator import training_id
+
+    def step_2_version(training: str) -> str:
+        g = UnionTrialGenerator(None, MemoryLineage(), T.MODEL, run_seed=0, pad_token_id=0, training=training)
+        asyncio.run(g.version_for(1))
+        asyncio.run(g.record_next_version(1, asyncio.run(g.version_for(1)), outcomes()))
+        return asyncio.run(g.version_for(1)), asyncio.run(g.version_for(2))
+
+    (s1_default, s2_default), (s1_lr, s2_lr) = step_2_version(training_id()), step_2_version(training_id(lr=2e-6))
+    assert s1_default == s1_lr and s2_default != s2_lr
+
+
+def test_fully_async_versions_and_the_final_evaluation_carry_the_training_settings(task_loop):  # noqa: F811
+    """Fully-async: every step, as with the rubric, since a trial samples from the live weights."""
+    from generator import training_id
+
+    def versions(training: str) -> list[str]:
+        g = UnionTrialGenerator(
+            None, MemoryLineage(), T.MODEL, run_seed=0, pad_token_id=0, fully_async=True, training=training
+        )
+        return [asyncio.run(g.version_for(step)) for step in (1, 2)]
+
+    assert all(a != b for a, b in zip(versions(training_id()), versions(training_id(lora_rank=32))))
+
+    class MemoryStore:
+        async def get(self, name):
+            return None
+
+        async def put(self, name, value):
+            pass
+
+    def final_version(training: str) -> str:
+        trials = T.Trials(task_loop, {}, Rubric(), scripted=True, context={}, training=training)
+        held_out = T.HeldOutEval(trials, MemoryStore(), run_seed=0, samples=1)
+        seen = []
+
+        async def on_vllm(weights, label, step, version, router_file):
+            seen.append(version)
+            return EvalResult(label=label, sampling={}, max_turns=1, world="halcyon", step=step, trials=0,
+                              mean_reward=0, mean_verifier=0, per_task={})
+
+        held_out.on_vllm = on_vllm
+        asyncio.run(held_out.after_training("/export", 2))
+        return seen[0]
+
+    assert final_version(training_id()) != final_version(training_id(lr=2e-6))

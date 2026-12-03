@@ -97,6 +97,7 @@ async def train(
     # SkyRL and Ray are only in the trainer's image; the CPU images load this module too.
     import ray
 
+    from generator import training_id
     from skyrl_exp import UnionExp, make_config
 
     store = RunStore(flyte.ctx().run_base_dir)  # small JSON files in the run's storage: the router's address
@@ -104,11 +105,12 @@ async def train(
     task_ids = [t.task_id for w in TRAIN_WORLDS for t in worlds.tasks(w)]
     training = dict(steps=steps, run_seed=run_seed, lora_rank=lora_rank, lr=lr, fully_async=fully_async)
     cfg = make_config(model, n_tasks=len(task_ids), run_name=flyte.ctx().action.run_name, **training)
+    settings = training_id(lr=lr, lora_rank=lora_rank)  # part of the policy versions after an update
 
     # {{docs-fragment train-flow}}
     # The worlds (built once, cached), and the dispatcher that runs each trial SkyRL asks for as a Flyte action.
     agent = AgentSettings(model, max_turns, thinking, max_tokens_per_turn)
-    trials = Trials(asyncio.get_running_loop(), await build_all_worlds(), rubric, scripted, context, agent)
+    trials = Trials(asyncio.get_running_loop(), await build_all_worlds(), rubric, scripted, context, agent, settings)
     held_out = HeldOutEval(trials, store, run_seed, eval_samples)  # "before training" runs as the generator's pre_step
     crashes = InjectedCrashes(failures, flyte.ctx().action.run_name)  # none, unless asked for
 
@@ -167,6 +169,7 @@ class Trials:
         scripted: bool,
         context: dict[str, str],
         agent: Optional[AgentSettings] = None,
+        training: str = "",
     ):
         self.loop = loop  # the `train` task's event loop
         self.worlds_by_id = worlds_by_id  # world id ("northwind") -> its disk, from build_world
@@ -176,6 +179,7 @@ class Trials:
         # attempt rewrites) and the failure-injection rates.
         self.context = context
         self.agent = agent or AgentSettings()  # the base model and how the agent runs: the same for every trial
+        self.training = training  # lr and LoRA rank, as they enter policy versions (generator.training_id)
 
     async def dispatch(self, spec: TrialSpec) -> TrialOutcome:
         """Called by the generator, on SkyRL's loop."""
@@ -234,6 +238,7 @@ def new_generator(
         pre_step=held_out.before_training,
         fully_async=fully_async,
         rubric=trials.rubric,
+        training=trials.training,
     )
 
 
@@ -408,8 +413,9 @@ class HeldOutEval:
         from generator import weights_version  # imports SkyRL: trainer image only
 
         produced = await self.store.get(lineage_file(final_step + 1))  # the policy the last update produced
-        model, rubric = self.trials.agent.model, self.trials.rubric
-        version = produced["version"] if produced else weights_version(model, self.run_seed, final_step + 1, rubric)
+        model, rubric, training = self.trials.agent.model, self.trials.rubric, self.trials.training
+        after = final_step + 1
+        version = produced["version"] if produced else weights_version(model, self.run_seed, after, rubric, training)
         result = await self.on_vllm(export_dir, "after training", final_step, f"final-{version}", "router-final.json")
         result.checkpoint_step = final_step
         await self.remember(result)

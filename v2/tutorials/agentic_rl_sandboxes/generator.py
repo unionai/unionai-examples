@@ -17,7 +17,7 @@ should really run again. So every input is deterministic:
   version from the previous one plus the step's (trial, reward) pairs. It never resets on resume, and a fork
   with a different rubric (different rewards) gets different versions from step 2 on, while step 1's trials
   stay the same and are reused. Under the fully-async trainer it is a hash of the base model, the step and
-  the rubric (see `weights_version`);
+  the rubric (see `weights_version`). An lr or LoRA rank other than the default enters too (`training_id`);
 - the router's address is not an input: trials look it up (see analyst_agent.read_router_url).
 
 This module has no Flyte or Ray imports, so the identity rules can be unit-tested on a laptop.
@@ -67,6 +67,7 @@ class UnionTrialGenerator(GeneratorInterface):
         pre_step: Optional[Callable[[int, str], Awaitable[None]]] = None,
         fully_async: bool = False,
         rubric: Optional[Rubric] = None,
+        training: str = "",
     ):
         self.dispatch = dispatch  # runs one trial as a Flyte action (train.Trials.dispatch)
         self.lineage = lineage
@@ -77,6 +78,7 @@ class UnionTrialGenerator(GeneratorInterface):
         self.pre_step = pre_step  # called before a step's trials (the held-out eval before training uses it)
         self.fully_async = fully_async  # SkyRL's fully-async trainer: see `weights_version`
         self.rubric = rubric  # part of every fully-async version: see `weights_version`
+        self.training = training  # the training settings, as they enter a version: see `training_id`
         self.history: list[dict] = []
         # Finished trials per step, for `on_trial_done`. Per step, not per call: the fully-async trainer calls
         # `generate` once per prompt group, concurrently, and a step's count spans all of them.
@@ -102,7 +104,7 @@ class UnionTrialGenerator(GeneratorInterface):
         """The policy version a step's trials carry, read from the lineage; v0 for the run's first step. Under
         SkyRL's fully-async trainer, the trainer's weights version instead (see `weights_version`)."""
         if self.fully_async:
-            return weights_version(self.base_model, self.run_seed, step, self.rubric)
+            return weights_version(self.base_model, self.run_seed, step, self.rubric, self.training)
         version = await self.lineage.get(step)
         if version is None:
             if step > 1 and await self.lineage.get(step - 1) is not None:
@@ -115,7 +117,7 @@ class UnionTrialGenerator(GeneratorInterface):
         """The policy after this step: a hash of this version and of these rewards as the trials returned them
         (before masking). Fully-async runs don't keep a reward lineage."""
         if not self.fully_async:
-            await self.lineage.put(step + 1, next_version(version, outcomes))
+            await self.lineage.put(step + 1, next_version(version, outcomes, self.training))
 
     def specs_for(self, input_batch: dict, step: int, version: str) -> list[TrialSpec]:
         """One trial per (task, sample) in SkyRL's batch, every input deterministic."""
@@ -259,21 +261,37 @@ def initial_version(base_model: str, run_seed: int) -> str:
     return hashlib.sha256(f"v0|{base_model}|{run_seed}".encode()).hexdigest()[:16]
 
 
-def next_version(prev: str, outcomes: list[TrialOutcome]) -> str:
-    """The policy after a step depends on the policy before it and on what it was trained on."""
+def next_version(prev: str, outcomes: list[TrialOutcome], training: str = "") -> str:
+    """The policy after a step depends on the policy before it, on what it was trained on, and on how (the
+    training settings, from `training_id`)."""
     pairs = sorted((o.trial_id, round(o.reward, 6), o.failure or "") for o in outcomes)
-    return hashlib.sha256((prev + json.dumps(pairs)).encode()).hexdigest()[:16]
+    return hashlib.sha256((prev + json.dumps(pairs) + training).encode()).hexdigest()[:16]
 
 
-def weights_version(base_model: str, run_seed: int, step: int, rubric: Optional[Rubric] = None) -> str:
+def weights_version(
+    base_model: str, run_seed: int, step: int, rubric: Optional[Rubric] = None, training: str = ""
+) -> str:
     """Under SkyRL's fully-async trainer, `generate` runs per prompt group, concurrently, while training goes
     on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards.
 
     The rubric is part of the version at every step. The weights after step 1 depend on the rewards, and so on
     the rubric, and a trial samples each turn from the live weights: a step-1 trial's later turns can come
-    from an update. A fork with a new rubric runs all its trials again."""
-    weights = f"{initial_version(base_model, run_seed)}|w{step}|{rubric_id(rubric or Rubric())}"
+    from an update. A fork with a new rubric runs all its trials again. The training settings enter the same
+    way (see `training_id`)."""
+    weights = f"{initial_version(base_model, run_seed)}|w{step}|{rubric_id(rubric or Rubric())}{training}"
     return hashlib.sha256(weights.encode()).hexdigest()[:16]
+
+
+TRAINING_DEFAULTS = {"lr": 1e-6, "lora_rank": 0}  # `train`'s defaults (a test checks)
+
+
+def training_id(lr: float = 1e-6, lora_rank: int = 0) -> str:
+    """The training settings that shape the weights an update produces, as they enter a policy version: a
+    recovery with another lr or LoRA rank must not get back trials sampled from the old run's updated weights.
+    Only the settings that differ from the defaults enter, so at the defaults it's empty and every version a
+    run with them recorded stays the same."""
+    changed = {k: v for k, v in {"lr": lr, "lora_rank": lora_rank}.items() if v != TRAINING_DEFAULTS[k]}
+    return f"|{json.dumps(changed, sort_keys=True)}" if changed else ""
 
 
 def rubric_id(rubric: Rubric) -> str:

@@ -317,3 +317,47 @@ def test_looking_up_and_connecting_to_the_router_stop_at_the_trial_deadline():
     sampler.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=300)
     assert asyncio.run(sampler.sample([1, 2], 8))[0] == [3]
     assert timeouts[0]["connect"] <= 20 and timeouts[0]["read"] == 300
+
+
+# --- the verifier: a name answer names one candidate ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line, reward",
+    [
+        ("{answer}", 1.0),
+        ("the {answer} region", 1.0),
+        ("{answer} (it missed its plan by the most)", 1.0),
+        ("{lower}", 1.0),
+        ("North South East West Central", 0.0),  # every region: not an answer
+        ("{answer} or {other}", 0.0),
+        ("{other}", 0.0),
+        ("{answer}ern", 0.0),  # a word that only contains the name
+        ("", 0.0),
+    ],
+)
+def test_a_region_answer_must_name_one_region(tmp_path, line, reward):
+    task = next(t for t in worlds.tasks("northwind") if t.task_id == "northwind-6")
+    other = next(g for g in worlds.REGIONS if g != task.answer)
+    memo = tmp_path / "memo.md"
+    memo.write_text("Memo.\n\nAnswer: " + line.format(answer=task.answer, lower=task.answer.lower(), other=other) + "\n")
+    assert verifier_reward(task, memo, tmp_path) == reward
+
+
+@pytest.mark.parametrize(
+    "line, reward",
+    [("{answer}", 1.0), ("{answer}, the CFO", 1.0), ("{answer} or {other}", 0.0), ("{other}", 0.0)],
+)
+def test_a_person_answer_must_name_one_person(tmp_path, line, reward):
+    task = next(t for t in worlds.tasks("northwind") if t.task_id == "northwind-7")
+    other = next(p for p in worlds.PEOPLE if p != task.answer)
+    memo = tmp_path / "memo.md"
+    memo.write_text("Memo.\n\nAnswer: " + line.format(answer=task.answer, other=other) + "\n")
+    assert verifier_reward(task, memo, tmp_path) == reward
+
+
+def test_every_reference_memo_still_passes_the_verifier(tmp_path):
+    for task in [t for w in worlds.WORLD_IDS for t in worlds.tasks(w)]:
+        memo = tmp_path / f"{task.task_id}.md"
+        memo.write_text(task.solution)
+        assert verifier_reward(task, memo, tmp_path / task.task_id) == 1.0, task.task_id

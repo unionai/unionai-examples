@@ -224,3 +224,40 @@ def test_a_long_memo_reaches_the_judge_with_its_answer(world, tmp_path):
     meta = result.agent_result.metadata
     assert meta["memo"] == memo
     assert memo_has_answer(meta["memo"])
+
+
+def scripted(monkeypatch, *turns: list[tuple[str, dict]]):
+    """Replaces the scripted policy with these turns, each a list of (tool, arguments) calls."""
+    import json
+
+    import analyst_agent
+
+    def call(name, args):
+        return f"<tool_call>\n{json.dumps({'name': name, 'arguments': args})}\n</tool_call>"
+
+    monkeypatch.setattr(analyst_agent, "scripted_turns", lambda memo: ["\n".join(call(*c) for c in t) for t in turns])
+
+
+def test_a_memo_written_in_the_same_turn_as_submit_is_kept(world, tmp_path, monkeypatch):
+    """The turn's other calls run before `submit`: a `write_file` next to `submit()` is the memo submitted."""
+    task = worlds.tasks("northwind")[2]
+    scripted(monkeypatch, [("list_files", {})], [("write_file", {"path": worlds.MEMO_PATH, "text": task.solution}), ("submit", {})])
+    result = run_trial(tmp_path, task, None)
+    meta = result.agent_result.metadata
+    assert meta["stop_reason"] == "submit"
+    assert meta["memo"] == task.solution
+    assert result.verifier_result.rewards["reward"] == 1.0
+
+
+def test_a_submit_that_fails_does_not_end_the_trial(world, tmp_path, monkeypatch):
+    """A `submit` the tool rejects (here, without its answer) comes back to the model as an error, like any
+    other tool's, and the model can submit again."""
+    task = worlds.tasks("northwind")[2]
+    body = task.solution.split("\n\nAnswer:")[0]
+    scripted(monkeypatch, [("submit", {"memo": body})], [("submit", {"answer": task.answer, "memo": body})])
+    result = run_trial(tmp_path, task, None)
+    meta = result.agent_result.metadata
+    assert [c["name"] for c in meta["tool_calls"]] == ["submit", "submit"]
+    assert "error" in meta["transcript"][2]["content"]
+    assert meta["stop_reason"] == "submit" and meta["turns"] == 2
+    assert result.verifier_result.rewards["reward"] == 1.0
