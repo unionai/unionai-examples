@@ -10,7 +10,8 @@
     "test_",
     "_test.py",
     ".github",
-    "agentic_rl_sandboxes/branch.py"
+    "agentic_rl_sandboxes/branch.py",
+    "gpu_market_batch_inference"
   ],
   "required_env_vars": {
     "PYTHONPATH": ".",
