@@ -16,8 +16,8 @@ should really run again. So every input is deterministic:
 - `policy_version` is a hash of the run's history: v0 from the base model and run seed, and each next
   version from the previous one plus the step's (trial, reward) pairs. It never resets on resume, and a fork
   with a different rubric (different rewards) gets different versions from step 2 on, while step 1's trials
-  stay the same and are reused. Under the fully-async trainer it is a hash of the base model, the step and,
-  from step 2 on, the rubric (see `weights_version`);
+  stay the same and are reused. Under the fully-async trainer it is a hash of the base model, the step and
+  the rubric (see `weights_version`);
 - the router's address is not an input: trials look it up (see analyst_agent.read_router_url).
 
 This module has no Flyte or Ray imports, so the identity rules can be unit-tested on a laptop.
@@ -76,7 +76,7 @@ class UnionTrialGenerator(GeneratorInterface):
         self.on_trial_done = on_trial_done  # called after every trial (the mid-step crash injection uses it)
         self.pre_step = pre_step  # called before a step's trials (the held-out eval before training uses it)
         self.fully_async = fully_async  # SkyRL's fully-async trainer: see `weights_version`
-        self.rubric = rubric  # part of a fully-async version from step 2 on: see `weights_version`
+        self.rubric = rubric  # part of every fully-async version: see `weights_version`
         self.history: list[dict] = []
         # Finished trials per step, for `on_trial_done`. Per step, not per call: the fully-async trainer calls
         # `generate` once per prompt group, concurrently, and a step's count spans all of them.
@@ -269,12 +269,10 @@ def weights_version(base_model: str, run_seed: int, step: int, rubric: Optional[
     """Under SkyRL's fully-async trainer, `generate` runs per prompt group, concurrently, while training goes
     on, so a trial's policy is the trainer's weights version at that step, not a lineage of rewards.
 
-    The weights after step 1 depend on the rewards, and so on the rubric: from step 2 on the rubric is part of
-    the version, so a fork with a new rubric runs its later trials again. Step 1 runs on the base weights under
-    any rubric, so its trials are reused."""
-    weights = f"{initial_version(base_model, run_seed)}|w{step}"
-    if step > 1:
-        weights += f"|{rubric_id(rubric or Rubric())}"
+    The rubric is part of the version at every step. The weights after step 1 depend on the rewards, and so on
+    the rubric, and a trial samples each turn from the live weights: a step-1 trial's later turns can come
+    from an update. A fork with a new rubric runs all its trials again."""
+    weights = f"{initial_version(base_model, run_seed)}|w{step}|{rubric_id(rubric or Rubric())}"
     return hashlib.sha256(weights.encode()).hexdigest()[:16]
 
 

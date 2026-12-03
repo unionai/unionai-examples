@@ -17,7 +17,7 @@
 smoke              the trial tier end to end with a scripted policy: worlds, sandboxes, tools,
                    verifier, judge. Run it before spending GPU time.
 rescore            a finished run's trials, judged again with a new rubric. No trial runs again.
-fork_with_rubric   a finished `train` run, retrained with a new rubric: step 1's trials are reused.
+fork_with_rubric   a finished `train` run, retrained with a new rubric: step 1's trials are reused (sync runs).
 evaluate           the held-out world with more samples than `train` takes: the base model against a
                    checkpoint, both served by vLLM on one GPU.
 
@@ -184,7 +184,8 @@ def compare(base: EvalResult, tuned: EvalResult) -> EvalComparison:
 
 def fork_with_rubric(run_name: str, rubric: Rubric = RUBRIC_V2):
     """Retrains from a finished `train` run with a new rubric. Step 1's trials are reused (same names);
-    judging re-runs, and later steps regenerate, since the new rubric changes the policy after step 1."""
+    judging re-runs, and later steps regenerate, since the new rubric changes the policy after step 1. A
+    `--fully_async` run reuses no trials: its versions include the rubric at every step (see `weights_version`)."""
     return flyte.rerun(run_name, recover=True, rubric=rubric)
 
 

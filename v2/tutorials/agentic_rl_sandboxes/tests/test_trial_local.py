@@ -208,3 +208,19 @@ def test_a_tool_result_that_overflows_the_context_is_not_kept(world, tmp_path, m
     meta = run_trial(tmp_path, task, None, max_context=limit).agent_result.metadata
     assert meta["stop_reason"] == "context_limit"
     assert len(meta["tito_tokens"]) <= limit
+
+
+def test_a_long_memo_reaches_the_judge_with_its_answer(world, tmp_path):
+    """The judge reads the memo from the trial's record, and a memo without its `Answer:` line scores 0 there.
+    A memo longer than any display limit must keep its end, where `submit` writes that line."""
+    from judge import memo_has_answer
+
+    task = worlds.tasks("northwind")[2]
+    memo = "Working notes: " + "the restated figures agree with the inbox. " * 250 + "\n\n" + task.solution
+    assert len(memo) > 10_000 and memo_has_answer(memo)
+
+    result = run_trial(tmp_path, task, memo)
+    assert result.verifier_result.rewards["reward"] == 1.0  # the verifier reads the whole file in the sandbox
+    meta = result.agent_result.metadata
+    assert meta["memo"] == memo
+    assert memo_has_answer(meta["memo"])

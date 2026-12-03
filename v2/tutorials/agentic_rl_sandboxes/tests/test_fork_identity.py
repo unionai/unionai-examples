@@ -60,10 +60,11 @@ def test_under_a_parent_that_takes_the_rubric_every_trial_is_renamed():
     assert not set(names_v1) & set(names_v2)
 
 
-def test_a_fully_async_rubric_fork_gets_its_own_versions_from_step_2():
+def test_a_fully_async_rubric_fork_gets_its_own_versions_at_every_step():
     """Under the fully-async trainer a trial's version follows the step, not the rewards, so the rubric has to
-    be in it: otherwise a fork's step-2 trials keep the source run's names and come back from it, trained
-    under the old rubric. Step 1 runs on the base weights under any rubric, so its trials are still reused."""
+    be in it: otherwise a fork's trials keep the source run's names and come back from it. Step 1 included: a
+    step-1 trial samples each turn from the live weights, so its later turns can come from an update trained
+    under the old rubric."""
 
     def versions(rubric: Rubric) -> list[str]:
         g = UnionTrialGenerator(
@@ -72,9 +73,8 @@ def test_a_fully_async_rubric_fork_gets_its_own_versions_from_step_2():
         return [asyncio.run(g.version_for(step)) for step in (1, 2, 3)]
 
     v1, v2 = versions(Rubric()), versions(RUBRIC_V2)
-    assert v1[0] == v2[0]
-    assert v1[1] != v2[1] and v1[2] != v2[2]
-    assert len(set(v1)) == 3
+    assert all(a != b for a, b in zip(v1, v2))
+    assert len(set(v1)) == 3 and v1 == versions(Rubric())
 
 
 def test_a_fully_async_rubric_fork_gets_its_own_final_evaluation(task_loop):  # noqa: F811  (the fixture)
@@ -115,13 +115,12 @@ def test_a_fully_async_rubric_fork_gets_its_own_final_evaluation(task_loop):  # 
     assert final_version(Rubric()) == final_version(Rubric())
 
 
-def test_sync_versions_and_fully_async_step_1_are_unchanged():
-    """Pinned: the versions runs before the rubric entered the fully-async hash used, so they still replay."""
-    from generator import initial_version, weights_version
+def test_sync_versions_are_unchanged():
+    """Pinned: the versions synchronous runs used, so they still replay. Fully-async versions changed when the
+    rubric entered them at every step."""
+    from generator import initial_version
 
     assert initial_version(T.MODEL, 0) == "24390eb006730d46"
-    assert weights_version(T.MODEL, 0, 1) == "94e58ea5ffd57463"
-    assert weights_version(T.MODEL, 0, 1, RUBRIC_V2) == "94e58ea5ffd57463"
 
 
 def test_the_judge_cache_ignores_rerun():

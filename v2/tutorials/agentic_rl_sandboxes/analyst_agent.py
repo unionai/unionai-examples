@@ -49,7 +49,7 @@ except ImportError:  # mcp 1.x
 
 TOOLS_PORT = 8000  # where the tool server listens in the sandbox
 
-# How much of each thing is kept. The model's context is small, and the judge reads the memo and the tool log.
+# How much of each thing is kept. The model's context is small, and the judge reads the tool log.
 REPEATED_CALL = "You already made this call; the result is the same."
 CHANGES_STATE = {"write_file", "add_note", "submit"}  # tools whose calls invalidate earlier results
 THINKING = re.compile(r"<think>.*?</think>", re.S)
@@ -62,7 +62,6 @@ MAX_RESULT_CHARS = 6000  # of a tool's output, in the model's context (the end o
 TRANSCRIPT_RESULT_CHARS = 2000  # of a tool's output, in the transcript
 LOG_ARGS_CHARS = 200  # of a tool call's arguments, in the tool log
 LOG_RESULT_CHARS = 300  # of a tool's output, in the tool log
-MEMO_CHARS = 8000  # of the memo
 TOOL_LOG_CHARS = 12000  # of the tool log (the end of it)
 
 
@@ -365,7 +364,8 @@ class AnalystAgent(BaseAgent):
         finally:
             if self.tools is not None:
                 await self.tools.aclose()
-        context.metadata = trajectory.metadata(stop, memo[:MEMO_CHARS], t_llm, t_env, sandbox_startup(environment))
+        # The whole memo: the judge reads it, and `submit` writes its `Answer:` line at the end.
+        context.metadata = trajectory.metadata(stop, memo, t_llm, t_env, sandbox_startup(environment))
         context.n_output_tokens = sum(trajectory.loss_mask)
         context.n_input_tokens = len(trajectory.tokens) - sum(trajectory.loss_mask)
 

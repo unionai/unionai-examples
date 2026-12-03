@@ -119,6 +119,7 @@ flyte run --copy-style all ops.py rescore --run_name <run-name>
 #    since `train` is the run's root and trials don't take the rubric) and regenerates the later steps.
 #    A fork reruns an existing run with one input changed, which `flyte run` can't express, so it is a
 #    small Python entry point (`flyte.rerun(run, recover=True, rubric=...)`).
+#    A `--fully_async` run reuses no trials this way: its policy versions include the rubric at every step.
 python ops.py fork <run-name>
 ```
 
