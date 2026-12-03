@@ -28,7 +28,7 @@ Read it in this order. Each step names the function that does the work.
 | 7. As a Flyte run | [`driver_flyte.py`](driver_flyte.py): `build_testbed`, `rollout`, `main` | The same job with cached builds, retries per attempt and traced grading. Optional. |
 
 New to this kind of system? The
-[SWE-Gym rollouts on VM sandboxes](https://www.union.ai/docs/v2/union/tutorials/reinforcement-learning/swe-gym-sandboxes/)
+[SWE-Gym rollouts on Sandbox VMs](https://www.union.ai/docs/v2/union/tutorials/reinforcement-learning/swe-gym-sandboxes/)
 tutorial explains what it is for, why it is shaped this way and how the agent loop works.
 
 ## How it works: one testbed, sealed, forked per attempt
@@ -56,7 +56,7 @@ who is signed in. Nothing else runs in the cluster on your behalf: no task, no a
 
 ```sh
 uv venv -p 3.12 .venv-rl && source .venv-rl/bin/activate
-uv pip install "flyteplugins-union>=0.23.0"
+uv pip install "flyteplugins-union>=0.26.3"
 ```
 
 - A Union data plane with microVM support enabled. It needs special node configuration and
