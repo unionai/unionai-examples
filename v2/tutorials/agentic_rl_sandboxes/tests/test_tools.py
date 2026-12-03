@@ -282,3 +282,38 @@ def test_an_mcp_connection_that_fails_is_an_infrastructure_failure_and_closes_wh
     with pytest.raises(InfrastructureError, match="connection reset"):
         asyncio.run(analyst_agent.MCPTools(Env()).start())
     assert closed == ["http://sandbox/mcp"]
+
+
+def test_looking_up_and_connecting_to_the_router_stop_at_the_trial_deadline():
+    """A router address that never answers (a trainer pod that's gone) must not hold a connection attempt past
+    the deadline: the lookup and the TCP connect are bounded by it. Reading a response is not: a slow
+    generation from a healthy router is the policy's time, not an infrastructure failure."""
+    import asyncio
+    import time
+
+    import httpx
+
+    import analyst_agent
+
+    async def hangs():
+        await asyncio.sleep(3600)
+
+    sampler = analyst_agent.RouterSampler(hangs, "policy", "s", seed=0, deadline=time.monotonic() + 0.5)
+    t0 = time.monotonic()
+    with pytest.raises(ConnectionError):
+        asyncio.run(asyncio.wait_for(sampler.sample([1, 2], 8), 5))  # a TimeoutError here: the lookup hung
+    assert time.monotonic() - t0 < 5
+
+    timeouts = []
+
+    def handler(request):
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"choices": [{"token_ids": [3], "logprobs": {"token_logprobs": [-0.1]}}]})
+
+    async def resolve():
+        return "http://router"
+
+    sampler = analyst_agent.RouterSampler(resolve, "policy", "s", seed=0, deadline=time.monotonic() + 20)
+    sampler.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=300)
+    assert asyncio.run(sampler.sample([1, 2], 8))[0] == [3]
+    assert timeouts[0]["connect"] <= 20 and timeouts[0]["read"] == 300

@@ -25,6 +25,7 @@ from records import JudgeInput, JudgeResult, Rubric
 # (the API call) and `memo_has_answer`; `attempt_number` (which attempt this is) is in envs.py.
 
 # The cache key is (trial, rubric) plus this salt: bump it when the judge prompt, model or schema changes.
+# `rerun` only renames an aborted action (trial.survive_abort), so it is left out of the key.
 JUDGE_CACHE_SALT = "judge-v3"
 
 
@@ -37,7 +38,7 @@ async def call_judge(inp: JudgeInput, rubric: Rubric) -> dict:
     return await ask_judge_model(inp, rubric)
 
 
-@judge_env.task(cache=flyte.Cache(behavior="auto", salt=JUDGE_CACHE_SALT), retries=2)
+@judge_env.task(cache=flyte.Cache(behavior="auto", salt=JUDGE_CACHE_SALT, ignored_inputs=("rerun",)), retries=2)
 async def judge(inp: JudgeInput, rubric: Rubric = Rubric(), rerun: int = 0) -> JudgeResult:
     """Scores one trial: the verifier's reward and the judge's score, weighted by the rubric.
 

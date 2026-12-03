@@ -58,6 +58,16 @@ class ConcurrencyResult(BaseModel):
     wall_s: float
 
 
+def steady_rate(done_at: list[float]) -> float:
+    """Trials a minute at steady state: over the middle half of completions, away from the ramp-up and the
+    tail. `done_at` is each completion's time in seconds. n completions span n - 1 intervals."""
+    done = sorted(done_at)
+    a, b = len(done) // 4, (3 * len(done)) // 4
+    if b - a < 2 or done[b - 1] <= done[a]:
+        return 0.0
+    return round((b - a - 1) / ((done[b - 1] - done[a]) / 60), 1)
+
+
 def percentiles(v: list[float]) -> dict[str, float]:
     """Median, 95th percentile, maximum and count."""
     if not v:
@@ -105,10 +115,7 @@ async def concurrency(trials: int = 256, in_flight: int = 40, run_seed: int = 0)
     # The trial records hold the sandbox's own start timings; read them back from this run's trial actions.
     records = await finished_trials(flyte.ctx().action.run_name)
     st = [r.sandbox_startup for r in records if r.sandbox_startup]
-    # Steady state: the middle half of completions, away from the ramp-up and the tail.
-    done_at.sort()
-    a, b = len(done_at) // 4, (3 * len(done_at)) // 4
-    steady = (b - a) / ((done_at[b - 1] - done_at[a]) / 60) if b - a > 1 and done_at[b - 1] > done_at[a] else 0.0
+    steady = steady_rate(done_at)
     return ConcurrencyResult(
         trials=trials,
         in_flight=in_flight,
@@ -119,7 +126,7 @@ async def concurrency(trials: int = 256, in_flight: int = 40, run_seed: int = 0)
         sandbox_ready_s=percentiles([s["ready"] for s in st]),
         sandbox_connect_s=percentiles([s["connect"] for s in st]),
         trial_s=percentiles([r.seconds for r in records]),
-        trials_per_minute_steady=round(steady, 1),
+        trials_per_minute_steady=steady,
         wall_s=round(wall, 1),
     )
 

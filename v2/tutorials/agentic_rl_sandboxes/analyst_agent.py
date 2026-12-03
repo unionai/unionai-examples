@@ -144,12 +144,18 @@ class RouterSampler:
         if self.deadline is not None:
             deadline = min(deadline, self.deadline)
         while True:
+            # The lookup and the TCP connect stop at the deadline: an address that never answers (a trainer
+            # pod that's gone) is an infrastructure failure. Reading the response doesn't: a slow generation
+            # from a healthy router is the policy's time, and a trial that runs out of it is a timeout.
+            left = max(0.1, deadline - time.monotonic())
             try:
-                self.url = self.url or (await self.resolve_url()).rstrip("/")
-                r = await self.client.post(f"{self.url}/v1/completions", json=body)
+                if not self.url:
+                    self.url = (await asyncio.wait_for(self.resolve_url(), left)).rstrip("/")
+                timeout = httpx.Timeout(self.client.timeout.read, connect=min(left, 30.0))
+                r = await self.client.post(f"{self.url}/v1/completions", json=body, timeout=timeout)
                 r.raise_for_status()
                 break
-            except (httpx.TransportError, httpx.HTTPStatusError) as e:
+            except (httpx.TransportError, httpx.HTTPStatusError, asyncio.TimeoutError) as e:
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
                     raise
                 if time.monotonic() > deadline:

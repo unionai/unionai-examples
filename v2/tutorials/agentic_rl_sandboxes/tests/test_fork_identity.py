@@ -122,3 +122,25 @@ def test_sync_versions_and_fully_async_step_1_are_unchanged():
     assert initial_version(T.MODEL, 0) == "24390eb006730d46"
     assert weights_version(T.MODEL, 0, 1) == "94e58ea5ffd57463"
     assert weights_version(T.MODEL, 0, 1, RUBRIC_V2) == "94e58ea5ffd57463"
+
+
+def test_the_judge_cache_ignores_rerun():
+    """`rerun` renames an aborted judge action, but the verdict is the same: a judge that succeeded at rerun=1
+    is a cache hit for `rescore`, which calls it with rerun=0."""
+    from flyteidl2.core import interface_pb2
+
+    from records import JudgeInput
+
+    inp = JudgeInput(task_id="northwind-1", memo="Answer: 1", tool_log="", verifier_reward=1.0)
+
+    async def key(rubric, rerun):
+        task = judge_module.judge
+        inputs = await convert.convert_from_native_to_inputs(task.native_interface, inp, rubric, rerun)
+        h = convert.generate_inputs_hash_from_proto(inputs.proto_inputs)
+        ignored = list(task.cache.get_ignored_inputs())
+        return convert.generate_cache_key_hash(
+            task.name, h, interface_pb2.TypedInterface(), "v", ignored, inputs.proto_inputs
+        )
+
+    assert asyncio.run(key(Rubric(), 0)) == asyncio.run(key(Rubric(), 1))
+    assert asyncio.run(key(Rubric(), 0)) != asyncio.run(key(RUBRIC_V2, 0))

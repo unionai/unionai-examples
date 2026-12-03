@@ -79,3 +79,12 @@ def test_the_harness_skips_branch_which_needs_a_finished_run():
     for config in ("config.json", "config.github.json"):
         patterns = json.loads((HERE.parents[2] / "test" / config).read_text())["excluded_patterns"]
         assert any(p in str(HERE / "branch.py") and "branch" in p for p in patterns), config
+
+
+def test_steady_throughput_counts_intervals_between_completions():
+    """Completions one minute apart are one a minute: the middle half of 8 is 4 completions, 3 intervals."""
+    import concurrency
+
+    assert concurrency.steady_rate([60.0 * i for i in range(8)]) == 1.0
+    assert concurrency.steady_rate([60.0 * i for i in range(4)]) == 1.0
+    assert concurrency.steady_rate([0.0, 0.0, 0.0, 0.0]) == 0.0
