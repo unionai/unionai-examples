@@ -19,7 +19,8 @@ class FakeTrainer:
     def __init__(self, root: Path):
         self.root = root
         self.global_step = 0
-        self.cfg = type("Cfg", (), {"trainer": type("T", (), {"export_path": str(root / "export")})()})()
+        trainer_cfg = {"export_path": str(root / "export"), "ckpt_path": str(root / "ckpt")}
+        self.cfg = type("Cfg", (), {"trainer": type("T", (), trainer_cfg)()})()
 
     def train_critic_and_policy(self, data):
         return {"ok": True}
@@ -100,3 +101,75 @@ def test_a_retry_counts_from_the_checkpoint_it_resumed(tmp_path):
         sync_step(retry, final=step == 5)
     assert read_updates(str(tmp_path / "export/global_step_5")) == 5
     assert T.final_export(str(tmp_path / "export"), updates=5).endswith("global_step_5/policy")
+
+
+class MarkerTrainer(FakeTrainer):
+    """Closer to SkyRL: the weights hold a real number of updates, a checkpoint saves them, and the marker
+    `latest_ckpt_global_step.txt` is written last; resuming loads the checkpoint the marker names."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.weights = 0  # updates really in the weights
+
+    def train_critic_and_policy(self, data):
+        self.weights += 1
+        return {"ok": True}
+
+    def save_checkpoints(self):
+        path = Path(super().save_checkpoints())
+        (path / "weights.json").write_text(str(self.weights))
+        (self.root / "ckpt" / "latest_ckpt_global_step.txt").write_text(str(self.global_step))
+        return str(path)
+
+    def load_checkpoints(self):
+        marker = self.root / "ckpt" / "latest_ckpt_global_step.txt"
+        if not marker.exists():
+            return 0, None
+        self.global_step = int(marker.read_text())
+        path = self.root / "ckpt" / f"global_step_{self.global_step}"
+        self.weights = int((path / "weights.json").read_text())
+        return self.global_step, str(path)
+
+    def save_models(self):
+        super().save_models()
+        (self.root / "export" / f"global_step_{self.global_step}" / "weights.json").write_text(str(self.weights))
+
+
+def test_a_count_that_fails_to_write_never_mislabels_a_resumed_fully_async_run(tmp_path, monkeypatch):
+    """The fully-async trainer labels a checkpoint with the step it is working on, one more than its updates.
+    If the count failed to write after the checkpoint was marked as the latest, a resume would trust that
+    label and count one update too many. Whatever fails, the count that a resume reads, and so every export's
+    count, matches the updates in the weights."""
+    import skyrl_exp
+
+    write = skyrl_exp.write_updates
+    calls = {"n": 0}
+
+    def flaky(directory, updates):
+        if "/ckpt/" in directory:
+            calls["n"] += 1
+            if calls["n"] == 2:  # the second checkpoint's count
+                raise OSError("disk full")
+        write(directory, updates)
+
+    monkeypatch.setattr(skyrl_exp, "write_updates", flaky)
+
+    def fully_async_step(t):  # the update for step n, then the label moves to n + 1, then the checkpoint
+        t.global_step = max(t.global_step, 1)
+        t.train_critic_and_policy(None)
+        t.global_step += 1
+        t.save_checkpoints()
+
+    t = MarkerTrainer(tmp_path)
+    track_updates(t)
+    t.load_checkpoints()
+    fully_async_step(t)
+    with pytest.raises(OSError):
+        fully_async_step(t)
+
+    resumed = MarkerTrainer(tmp_path)
+    track_updates(resumed)
+    resumed.load_checkpoints()
+    resumed.save_models()
+    export = tmp_path / "export" / f"global_step_{resumed.global_step}"
+    assert read_updates(str(export)) == int((export / "weights.json").read_text())

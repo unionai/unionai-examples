@@ -223,8 +223,14 @@ def track_updates(trainer, before_checkpoint: Optional[Callable[[int], None]] = 
     def save_checkpoints():
         if before_checkpoint is not None:
             before_checkpoint(trainer.global_step)
+        # The count goes into the checkpoint's directory before SkyRL writes the checkpoint: SkyRL marks it as
+        # the latest last, so a resume never loads a checkpoint without its count. (Written after, a failure in
+        # between would leave a resume trusting the label, one too high under the fully-async trainer.)
+        expected = os.path.join(trainer.cfg.trainer.ckpt_path, f"global_step_{trainer.global_step}")
+        write_updates(expected, total())
         path = save()
-        write_updates(path, total())
+        if os.path.normpath(path) != os.path.normpath(expected):  # SkyRL saved elsewhere: count it there too
+            write_updates(path, total())
         return path
 
     def save_models():
@@ -238,9 +244,12 @@ def track_updates(trainer, before_checkpoint: Optional[Callable[[int], None]] = 
 
 
 def write_updates(directory: str, updates: int) -> None:
+    """Whole or not at all: a crash mid-write leaves the previous count, never a partial file."""
     os.makedirs(directory, exist_ok=True)
-    with open(os.path.join(directory, UPDATES_FILE), "w") as f:
+    tmp = os.path.join(directory, UPDATES_FILE + ".tmp")
+    with open(tmp, "w") as f:
         json.dump({"updates": updates}, f)
+    os.replace(tmp, os.path.join(directory, UPDATES_FILE))
 
 
 def read_updates(directory: str) -> Optional[int]:
