@@ -24,12 +24,17 @@ The released flyteplugins-vllm is installed into vLLM's virtualenv.
 flyte and flyteplugins-vllm wheels from it (`make dist dist-plugins`) and put
 them in `_wheels/` next to this file, and the image installs those instead.
 
-    uv run kimi_stream_app.py --model <model path> --node-cache-dir /cache/weights
+    uv run kimi_stream_app.py --model <model path> --node-cache-dir /cache/weights \
+        --extra-args "--max-num-batched-tokens 2048"
+
+`--extra-args` goes to `vllm serve`, as in kimi_app.py. The cap above avoids
+the image's crash under sustained load that the README describes.
 """
 
 import argparse
 import hashlib
 import os
+import shlex
 from pathlib import Path
 
 import flyte
@@ -114,12 +119,14 @@ if __name__ == "__main__":
     parser.add_argument("--node-cache-dir", default="", help="Download once per node into this directory")
     parser.add_argument("--chunk-size", default="", help="Bytes per ranged read (default: the plugin's)")
     parser.add_argument("--max-concurrency", default="", help="Concurrent ranged reads (default: the plugin's)")
+    parser.add_argument("--extra-args", default="", help="Extra flags for vllm serve")
     a = parser.parse_args()
 
     flyte.init_from_config()
-    key = hashlib.sha256(f"{VLLM_BASE} ".encode()).hexdigest()[:12]
+    # The same compile cache key as kimi_app.py with the same flags.
+    key = hashlib.sha256(f"{VLLM_BASE} {a.extra_args}".encode()).hexdigest()[:12]
     compile_remote = f"{a.model.rstrip('/')}-compile-cache/{key}"
-    base = kimi_app(a.model, compile_remote, [])
+    base = kimi_app(a.model, compile_remote, shlex.split(a.extra_args))
     # kimi_app's command is bash -c SERVE serve <model> <cache> <compile> <vllm args...>.
     _, _, _, name0, model, cache, compile_, *vllm_args = base.command
     # This app starts vLLM itself, so it has no watchdog to configure.

@@ -244,7 +244,8 @@ async def node(role: str, results: str, mode: str = "full") -> str:
             for i, d in enumerate(devs):
                 loop = f"while true; do ib_write_bw -d {d['dev']} -i 1 -x {d['gid_index']} -p {BW_PORT + i} -F --report_gbits {BW_ARGS} >/dev/null 2>&1; done"
                 procs.append(subprocess.Popen(["bash", "-c", loop]))
-            for j, size in enumerate((65536, 4194304)):
+            # With no usable RDMA device, b still publishes its inventory and runs the TCP baseline.
+            for j, size in enumerate((65536, 4194304) if devs else ()):
                 d = devs[0]
                 loop = f"while true; do ib_write_lat -d {d['dev']} -i 1 -x {d['gid_index']} -p {LAT_PORT + j} -F -s {size} -n 2000 >/dev/null 2>&1; done"
                 procs.append(subprocess.Popen(["bash", "-c", loop]))

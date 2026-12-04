@@ -43,6 +43,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 
 import flyte
 from kubernetes.client import (
@@ -630,8 +631,10 @@ if __name__ == "__main__":
     parser.add_argument("--docs", type=int, default=200, help="Distinct ~8k-token documents per phase")
     parser.add_argument("--concurrency", type=int, default=32)
     parser.add_argument("--segment-gb", type=int, default=48, help="Pool memory per GPU worker, in GB")
-    # The image's MoE and attention kernels fail with hipErrorLaunchOutOfResources
-    # on some batches between about 14k and 16k tokens, so batches stay at 8k.
+    # The pool numbers in the README were measured with 8192, which prefills a
+    # document in two steps. The phases are short; under sustained load the same
+    # image fails on steps of 7,900 tokens or more (see the README), so pass
+    # --vllm-args "--max-num-batched-tokens 2048" for longer runs.
     parser.add_argument("--vllm-args", default="--max-num-batched-tokens 8192", help="Extra flags for vllm serve")
     parser.add_argument(
         "--b-configs",
@@ -645,7 +648,7 @@ if __name__ == "__main__":
     flyte.init_from_config()
     run = flyte.with_runcontext(queue=QUEUE).run(
         pool_test, model=a.model, compile_remote=compile_remote, results=a.results,
-        docs=a.docs, concurrency=a.concurrency, segment_gb=a.segment_gb, vllm_extra=a.vllm_args.split(),
+        docs=a.docs, concurrency=a.concurrency, segment_gb=a.segment_gb, vllm_extra=shlex.split(a.vllm_args),
         b_configs=json.loads(a.b_configs),
     )
     print(run.name, run.url)
