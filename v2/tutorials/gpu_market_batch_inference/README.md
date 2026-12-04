@@ -114,6 +114,8 @@ uv run batch_app.py --endpoint <app 0 url> <app 1 url> --workload documents --do
   covers the market replacing a node without holding a CPU the whole time.
 
 `--workload coding` sends short coding prompts instead of documents.
+`routing_bench.py` compares prefix and spread routing on the same apps from a
+single task, without shards or traces.
 
 ## Show an interruption
 
@@ -127,3 +129,32 @@ uv run batch_app.py --endpoint <app 0 url> <app 1 url> --workload documents --do
   pick up where they stopped.
 - Lower the limit price below the market price during a run. Nodes are taken
   back and work waits. Raise it again and the run finishes.
+
+## Other scripts
+
+- `kimi_sweep.py` copies the weights onto one node once, then starts vLLM with
+  each of several settings in turn and measures the KV cache under load,
+  without redeploying.
+- `kimi_stream_app.py` serves Kimi K3 with flyteplugins-vllm's streaming
+  loader. With `--node-cache-dir`, the checkpoint is downloaded to the node once,
+  before vLLM starts, and every GPU loads it from there; see its docstring for
+  the read settings and the plugin version it needs.
+
+## Experiments
+
+These measure the cluster rather than run a batch. Each needs two GPU nodes,
+and each run writes under its own subprefix of `--results`, which the script
+prints. `kv_rdma_probe.py` runs on the host network with the `IPC_LOCK`
+capability and requests the `rdma/rdma_shared_device_ib` resource, so it needs
+a cluster that allows host-network pods and runs the RDMA shared device plugin.
+`kv_fabric_probe.py` also adds `IPC_LOCK` and requests that resource.
+
+- `kv_fabric_probe.py` measures the network between two app pods: TCP over the
+  pod network, and RDMA on the Pensando NICs.
+- `kv_rdma_probe.py` runs the same tests from Flyte tasks on the host network,
+  which RDMA needs on this cluster, plus Mooncake transfers. RDMA reached
+  390 Gb/s per NIC, but Mooncake could not register large host-memory buffers
+  on these NICs.
+- `kv_pool_test.py` runs two Kimi K3 nodes that share one Mooncake KV pool
+  over TCP, and measures how much a prefix computed on one node speeds up the
+  other (about 2x), with network throughput per phase.
