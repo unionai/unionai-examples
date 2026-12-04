@@ -55,7 +55,7 @@ from kubernetes.client import (
     V1VolumeMount,
 )
 
-from common import GPUS_PER_NODE, QUEUE
+from common import GPUS_PER_NODE, QUEUE, with_registry
 from kimi_app import CACHE_DIR, SERVED_NAME, VLLM_BASE
 from kimi_app import image as kimi_image
 
@@ -128,7 +128,7 @@ node_env = flyte.TaskEnvironment(
 driver_env = flyte.TaskEnvironment(
     name="kv-pool",
     # The driver only waits on the two node tasks, so it skips the large vLLM image.
-    image=flyte.Image.from_debian_base(python_version=(3, 12)).with_pip_packages("kubernetes"),
+    image=with_registry(flyte.Image.from_debian_base(python_version=(3, 12)), "kv-pool-driver").with_pip_packages("kubernetes"),
     resources=flyte.Resources(cpu="1", memory="2Gi"),
     depends_on=[node_env],
     queue=QUEUE,
@@ -389,12 +389,15 @@ async def node(
 
     env = dict(os.environ)
     mc_libs = f"{MC_DIR}/mooncake:{MC_DIR}/mooncake_transfer_engine_rocm.libs"
-    env.update(
-        AWS_ACCESS_KEY_ID=env.get("FLYTE_AWS_ACCESS_KEY_ID", ""),
-        AWS_SECRET_ACCESS_KEY=env.get("FLYTE_AWS_SECRET_ACCESS_KEY", ""),
-        AWS_REGION="auto",
-    )
-    s5 = f"s5cmd --endpoint-url {shlex.quote(env.get('FLYTE_AWS_ENDPOINT', ''))} --numworkers 64 --log error"
+    # The cluster's object store credentials and endpoint when it sets them, and
+    # the default AWS credential chain otherwise.
+    if env.get("FLYTE_AWS_ACCESS_KEY_ID"):
+        env.update(AWS_ACCESS_KEY_ID=env["FLYTE_AWS_ACCESS_KEY_ID"],
+                   AWS_SECRET_ACCESS_KEY=env.get("FLYTE_AWS_SECRET_ACCESS_KEY", ""))
+    endpoint = env.get("FLYTE_AWS_ENDPOINT")
+    if endpoint:
+        env.setdefault("AWS_REGION", "auto")
+    s5 = f"s5cmd {'--endpoint-url ' + shlex.quote(endpoint) if endpoint else ''} --numworkers 64 --log error"
 
     def sh(cmd: str, check: bool = True) -> int:
         rc = subprocess.run(["bash", "-c", cmd], env=env).returncode

@@ -57,20 +57,32 @@ image = vllm_image.with_apt_packages(
 
 PRELUDE = r"""
 set -uo pipefail
-export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
+# The cluster's object store credentials and endpoint when it sets them, and
+# the default AWS credential chain otherwise.
+if [ -n "${FLYTE_AWS_ACCESS_KEY_ID:-}" ]; then
+  export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="${FLYTE_AWS_SECRET_ACCESS_KEY:-}"
+fi
+if [ -n "${FLYTE_AWS_ENDPOINT:-}" ]; then
+  export AWS_REGION="${AWS_REGION:-auto}"
+fi
 printf '%s' "$3" > /tmp/probe.py
 exec /opt/runtime-venv/bin/python -u /tmp/probe.py "$1" "$2"
 """
 
 # Uses only the standard library, so it runs in the image's Python as is.
 PROBE = r'''
-import glob, http.server, json, os, re, socket, socketserver, subprocess, sys, threading, time
+import glob, http.server, json, os, re, signal, socket, socketserver, subprocess, sys, threading, time
+
+# This runs as process 1, which ignores SIGTERM without a handler, so stopping
+# the app would hold the node until the pod is killed. Exit right away instead;
+# the perftest and iperf3 servers go with the container.
+signal.signal(signal.SIGTERM, lambda *_: os._exit(143))
 
 ROLE, RES = sys.argv[1], sys.argv[2].rstrip("/")
 PEER = "b" if ROLE == "a" else "a"
 OUT = f"/work/{ROLE}"
 os.makedirs(OUT, exist_ok=True)
-S5 = ["s5cmd", "--endpoint-url", os.environ["FLYTE_AWS_ENDPOINT"], "--log", "error"]
+S5 = ["s5cmd", *(["--endpoint-url", os.environ["FLYTE_AWS_ENDPOINT"]] if os.environ.get("FLYTE_AWS_ENDPOINT") else []), "--log", "error"]
 PORT = int(os.environ["SERVE_PORT"])
 BASE_PORT = 18515
 

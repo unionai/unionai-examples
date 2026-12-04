@@ -58,15 +58,28 @@ SERVE = r"""
 set -euo pipefail
 MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; NODE_CACHE="$4"; CHUNK="$5"; CONCURRENCY="$6"; shift 6
 ts() { echo "STARTUP $(date +%s) $*"; }
+# Process 1 ignores SIGTERM unless it handles it, as in kimi_app.py. Until vLLM
+# starts, stop the running step and exit; long steps run in the background with
+# wait, because bash only runs a trap once the foreground command returns.
+trap 'kill -TERM $(jobs -p) 2>/dev/null; exit 143' TERM INT
 ts container-start
-export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
+# The cluster's object store credentials and endpoint when it sets them, and
+# the default AWS credential chain otherwise.
+if [ -n "${FLYTE_AWS_ACCESS_KEY_ID:-}" ]; then
+  export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="${FLYTE_AWS_SECRET_ACCESS_KEY:-}"
+fi
+if [ -n "${FLYTE_AWS_ENDPOINT:-}" ]; then
+  export AWS_REGION="${AWS_REGION:-auto}"
+fi
+S5="s5cmd ${FLYTE_AWS_ENDPOINT:+--endpoint-url $FLYTE_AWS_ENDPOINT} --numworkers 64 --log error"
 COMPILE="$CACHE/compile"
 mkdir -p "$COMPILE" "$CACHE/meta"
-s5cmd --endpoint-url "$FLYTE_AWS_ENDPOINT" --numworkers 64 --log error cp "${COMPILE_REMOTE%/}/*" "$COMPILE/" >/dev/null 2>&1 || true
+{ $S5 cp "${COMPILE_REMOTE%/}/*" "$COMPILE/" >/dev/null 2>&1 || true; } &
+wait $!
 ts compile-cache-ready
 export HF_HUB_OFFLINE=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
 export VLLM_CACHE_ROOT="$COMPILE/vllm" TORCHINDUCTOR_CACHE_DIR="$COMPILE/inductor" TRITON_CACHE_DIR="$COMPILE/triton"
-/opt/runtime-venv/bin/python - "$MODEL" "$CACHE/meta" "$NODE_CACHE" "$CHUNK" "$CONCURRENCY" > /tmp/engine_args.json <<'EOF'
+/opt/runtime-venv/bin/python - "$MODEL" "$CACHE/meta" "$NODE_CACHE" "$CHUNK" "$CONCURRENCY" > /tmp/engine_args.json <<'EOF' &
 import asyncio, json, sys
 from flyteplugins.vllm.model_streamer import engine_args
 model, meta, node_cache, chunk, concurrency = sys.argv[1:6]
@@ -75,6 +88,7 @@ print(json.dumps(asyncio.run(engine_args(
     chunk_size=int(chunk) if chunk else None, max_concurrency=int(concurrency) if concurrency else None,
 ))))
 EOF
+wait $!
 ts metadata-ready
 LOCAL_MODEL=$(/opt/runtime-venv/bin/python -c "import json; print(json.load(open('/tmp/engine_args.json'))['model'])")
 FORMAT=$(/opt/runtime-venv/bin/python -c "import json; print(json.load(open('/tmp/engine_args.json'))['load_format'])")
@@ -86,6 +100,8 @@ echo "ENGINE-ARGS model=$LOCAL_MODEL format=$FORMAT extra=$EXTRA"
   [ -n "$NODE_CACHE" ] && du -sh "$NODE_CACHE" | sed 's/^/NODE-CACHE /'
 ) &
 ts vllm-exec
+# exec replaces this shell, so vLLM itself receives SIGTERM from here on.
+trap - TERM INT
 # With a node cache, engine_args() has already downloaded the checkpoint and
 # returns vLLM's own load format, with no loader config.
 if [ -n "$EXTRA" ]; then set -- --model-loader-extra-config "$EXTRA" "$@"; fi

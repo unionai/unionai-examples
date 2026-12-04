@@ -45,7 +45,7 @@ from kubernetes.client import (
     V1VolumeMount,
 )
 
-from common import GPUS_PER_NODE, QUEUE
+from common import GPUS_PER_NODE, QUEUE, with_registry
 from kimi_app import VLLM_BASE
 
 RDMA_RESOURCE = "rdma/rdma_shared_device_ib"
@@ -56,8 +56,8 @@ MOONCAKE = "mooncake-transfer-engine-rocm==0.3.14"
 # in front of the real binary passes Flyte's task command through.
 SHIM_B64 = "IyEvYmluL3NoCmlmIFsgIiQxIiA9IGEwIF07IHRoZW4gZXhlYyAiJEAiOyBmaQpleGVjIC9vcHQvcnVudGltZS12ZW52L2Jpbi92bGxtLXJlYWwgIiRAIgo="  # base64 of a sh script: a0 runs as given, anything else goes to vllm
 image = (
-    flyte.Image.from_base(VLLM_BASE)
-    .clone(name="kv-rdma", python_version=(3, 12), extendable=True)
+    with_registry(flyte.Image.from_base(VLLM_BASE), "kv-rdma")
+    .clone(python_version=(3, 12))
     .with_apt_packages("ibverbs-utils", "perftest", "iperf3", "iproute2", "pciutils")
     .with_commands(
         [
@@ -103,7 +103,7 @@ node_env = flyte.TaskEnvironment(
 driver_env = flyte.TaskEnvironment(
     name="kv-rdma",
     # The driver only waits on the two node tasks, so it skips the large vLLM image.
-    image=flyte.Image.from_debian_base(python_version=(3, 12)).with_pip_packages("kubernetes"),
+    image=with_registry(flyte.Image.from_debian_base(python_version=(3, 12)), "kv-rdma-driver").with_pip_packages("kubernetes"),
     resources=flyte.Resources(cpu="1", memory="2Gi"),
     depends_on=[node_env],
     queue=QUEUE,

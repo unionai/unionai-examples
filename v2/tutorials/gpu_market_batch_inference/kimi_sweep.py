@@ -56,18 +56,31 @@ CONFIGS = {
 PRELUDE = r"""
 set -euo pipefail
 MODEL="$1"; CACHE="$2"; COMPILE_REMOTE="$3"; DRIVER="$4"; shift 4
-export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$FLYTE_AWS_SECRET_ACCESS_KEY" AWS_REGION=auto
-S5="s5cmd --endpoint-url $FLYTE_AWS_ENDPOINT --numworkers 64 --log error"
+# Process 1 ignores SIGTERM unless it handles it. Stop the running step and
+# exit; long steps run in the background with wait, because bash only runs a
+# trap once the foreground command returns.
+trap 'kill -TERM $(jobs -p) 2>/dev/null; exit 143' TERM INT
+# The cluster's object store credentials and endpoint when it sets them, and
+# the default AWS credential chain otherwise.
+if [ -n "${FLYTE_AWS_ACCESS_KEY_ID:-}" ]; then
+  export AWS_ACCESS_KEY_ID="$FLYTE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="${FLYTE_AWS_SECRET_ACCESS_KEY:-}"
+fi
+if [ -n "${FLYTE_AWS_ENDPOINT:-}" ]; then
+  export AWS_REGION="${AWS_REGION:-auto}"
+fi
+S5="s5cmd ${FLYTE_AWS_ENDPOINT:+--endpoint-url $FLYTE_AWS_ENDPOINT} --numworkers 64 --log error"
 mkdir -p "$CACHE/weights" "$CACHE/compile" "$CACHE/results"
 # Answer the app's health check right away; the driver takes this port over later.
 (cd "$CACHE/results" && exec /opt/runtime-venv/bin/python -m http.server "$SERVE_PORT") &
 STATUS_PID=$!
 echo "STARTUP $(date +%s) copy-start"
 if [ ! -f "$CACHE/weights/.complete" ]; then
-  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$CACHE/weights/"
+  $S5 cp --concurrency 8 --part-size 64 "${MODEL%/}/*" "$CACHE/weights/" &
+  wait $!
   echo -n "$MODEL" > "$CACHE/weights/.complete"
 fi
-$S5 cp "${COMPILE_REMOTE%/}/*" "$CACHE/compile/" >/dev/null 2>&1 || true
+{ $S5 cp "${COMPILE_REMOTE%/}/*" "$CACHE/compile/" >/dev/null 2>&1 || true; } &
+wait $!
 echo "STARTUP $(date +%s) copy-done"
 kill "$STATUS_PID" || true
 printf '%s' "$DRIVER" > /tmp/sweep_driver.py
@@ -86,7 +99,23 @@ CACHE, RESULTS_REMOTE = cfg["cache"], cfg["results_remote"].rstrip("/")
 OUT = f"{CACHE}/results"
 VLLM_PORT, SERVED = cfg["vllm_port"], cfg["served_name"]
 BASE = f"http://localhost:{VLLM_PORT}"
-S5 = ["s5cmd", "--endpoint-url", os.environ["FLYTE_AWS_ENDPOINT"], "--log", "error"]
+S5 = ["s5cmd", *(["--endpoint-url", os.environ["FLYTE_AWS_ENDPOINT"]] if os.environ.get("FLYTE_AWS_ENDPOINT") else []), "--log", "error"]
+CURRENT = None  # the running vLLM server, if any
+
+
+def on_term(signum, frame):
+    # This runs as process 1, which ignores SIGTERM without a handler. Stop vLLM
+    # and its workers, then exit, so the node is released right away.
+    if CURRENT is not None:
+        try:
+            os.killpg(CURRENT.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    os._exit(143)
+
+
+signal.signal(signal.SIGTERM, on_term)
+signal.signal(signal.SIGINT, on_term)
 TOPICS = ["caching", "retries", "scheduling", "storage", "networking", "billing", "security", "logging"]
 
 
@@ -198,12 +227,13 @@ def stop(proc):
 
 
 def run_config(name, extra):
+    global CURRENT
     logpath = f"{OUT}/{name}.log"
     args = ["/opt/runtime-venv/bin/vllm", "serve", f"{CACHE}/weights", "--port", str(VLLM_PORT), *cfg["vllm_args"], *extra]
     log("START", name, " ".join(extra))
     result = {"config": name, "extra_args": extra, "started": time.time()}
     with open(logpath, "w") as f:
-        proc = subprocess.Popen(args, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = CURRENT = subprocess.Popen(args, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         deadline = time.time() + 2400
         while time.time() < deadline:

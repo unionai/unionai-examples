@@ -81,6 +81,13 @@ async def send_node(
     return [x for xs in await asyncio.gather(*(stream(c) for c in chunks)) for x in xs]
 
 
+def started_over(prev: dict, now: dict) -> bool:
+    """Whether vLLM restarted between two samples, which resets its counters."""
+    if prev.get("process_start_time_seconds") != now.get("process_start_time_seconds"):
+        return True
+    return any(now[k] < prev[k] for k in now if k.endswith("_total") and k in prev)
+
+
 @env.task
 async def bench(
     endpoints: list[str],
@@ -116,14 +123,22 @@ async def bench(
         nodes = []
         for e, ps in zip(endpoints, per_node):
             after = await cache_counters(e)
-            d = {k2: after[k2] - before[e].get(k2, 0.0) for k2 in after if isinstance(after[k2], float)}
+            node = {"endpoint": e, "prompts": len(ps), "docs": len({p["prefix_key"] for p in ps}), **node_times[e]}
+            # Counter differences only hold if both samples were read and vLLM kept
+            # running in between. A failed request means it may have restarted.
+            if (
+                "error" in before[e]
+                or "error" in after
+                or started_over(before[e], after)
+                or any(f.startswith(f"{e} ") for f in failures)
+            ):
+                nodes.append({**node, "counters": None, "note": "app restarted or metrics unavailable"})
+                continue
+            d = {k2: after[k2] - before[e].get(k2, 0.0) for k2 in after if k2.endswith("_total")}
             hits, queries = d.get("vllm:prefix_cache_hits_total", 0.0), d.get("vllm:prefix_cache_queries_total", 0.0)
             nodes.append(
                 {
-                    "endpoint": e,
-                    "prompts": len(ps),
-                    "docs": len({p["prefix_key"] for p in ps}),
-                    **node_times[e],
+                    **node,
                     "prompt_tokens": d.get("vllm:prompt_tokens_total"),
                     "gpu_prefix_hit_rate": round(hits / queries, 3) if queries else None,
                     "counters": {k2: round(v, 1) for k2, v in d.items() if v and ("offload" in k2 or "prefix" in k2 or "kv_" in k2)},
