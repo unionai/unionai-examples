@@ -328,7 +328,8 @@ if ROLE == "a" and peer:
         gbps = round(json.loads(out)["end"]["sum_received"]["bits_per_second"] / 1e9, 1)
     except Exception:
         gbps = None
-    record("tcp-pod-network-iperf3-P16", rc, out if gbps is None else "", gbits=gbps)
+    ok = rc == 0 and gbps is not None
+    record("tcp-pod-network-iperf3-P16", 0 if ok else 1, "" if ok else out, gbits=gbps)
 
     BW = "-s 4194304 -q 8 -D 10"
     port = BASE_PORT

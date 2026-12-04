@@ -329,7 +329,8 @@ async def node(role: str, results: str, mode: str = "full") -> str:
     except Exception:
         g = None
     if mode == "full":
-        await record("tcp-host-network-iperf3-P16", rc, "" if g else out, gbits=g)
+        ok = rc == 0 and g is not None
+        await record("tcp-host-network-iperf3-P16", 0 if ok else 1, "" if ok else out, gbits=g)
 
     if n and await perftest("rdma-write-bw-pair0", [(0, 0)]) == 0:
         for i in range(1, n):
@@ -359,7 +360,10 @@ async def node(role: str, results: str, mode: str = "full") -> str:
             )
             rc, out = _sh(cmd, timeout=120)
             m = re.findall(r"throughput ([\d.]+) GB/s", out)
-            await record(f"mooncake-{name}-{op}-{bs}", 0 if m else 1, "" if m else out, gbytes_per_s=float(m[-1]) if m else None)
+            # A throughput line alone isn't success: the bench can print one and still fail.
+            ok = rc == 0 and bool(m)
+            await record(f"mooncake-{name}-{op}-{bs}", 0 if ok else 1, "" if ok else out,
+                         gbytes_per_s=float(m[-1]) if m else None)
 
     await store.put("DONE.json", {"ts": time.time()})
     # Failed rows keep the tail of their output, so the run's outputs show why.
