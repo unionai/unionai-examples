@@ -201,7 +201,8 @@ async def ttft(client, content):
             prompt = chunk.usage.prompt_tokens
             det = getattr(chunk.usage, "prompt_tokens_details", None)
             cached = getattr(det, "cached_tokens", None) if det else None
-    return (first if first is not None else time.perf_counter() - start), prompt, cached
+    # A response with no token has no time to first token; it is counted separately.
+    return first, prompt, cached
 
 
 def summary(xs):
@@ -227,7 +228,9 @@ async def phase(name, base, contexts, concurrency):
     m1 = metrics(base)
     delta = {k: round(m1[k] - m0.get(k, 0.0), 1) for k in m1 if isinstance(m1.get(k), float) and m1[k] != m0.get(k, 0.0)}
     prompt = sum(r[1] or 0 for r in rs); cached = sum(r[2] or 0 for r in rs)
-    row = {"phase": name, "node": base, "docs": len(contexts), "concurrency": concurrency, **summary([r[0] for r in rs]),
+    firsts = [r[0] for r in rs if r[0] is not None]
+    row = {"phase": name, "node": base, "docs": len(contexts), "concurrency": concurrency,
+           **(summary(firsts) if firsts else {"n": 0}), "no_token": len(rs) - len(firsts),
            "wall_s": round(wall, 1), "prompt_tokens": prompt, "cached_tokens": cached,
            "cached_fraction": round(cached / prompt, 3) if prompt else None, "start": t0, "end": t1,
            "mooncake": mooncake_ops(delta), "metric_deltas": delta}
@@ -314,10 +317,13 @@ class _Store:
         with open(await flyte.storage.get(path)) as f:
             return json.load(f)
 
-    async def wait(self, name: str, timeout: int, alive=None, abort: str | None = None):
+    async def wait(self, name: str, timeout: int, alive=None, abort: str | None = None, peer: str | None = None):
+        """Wait for a file. With `peer`, also stop once the peer's heartbeat has not
+        changed for 10 minutes, so a node whose peer died doesn't idle until the timeout."""
         import time
 
         start = time.time()
+        beat, beat_changed = None, time.monotonic()
         while time.time() - start < timeout:
             got = await self.get(name)
             if got is not None:
@@ -326,6 +332,12 @@ class _Store:
                 raise RuntimeError(f"stopped waiting for {name}: local vLLM exited")
             if abort and (failed := await self.get(abort)) is not None:
                 raise RuntimeError(f"stopped waiting for {name}: {abort} says {failed}")
+            if peer:
+                now = await self.get(f"heartbeat-{peer}.json")
+                if now != beat:
+                    beat, beat_changed = now, time.monotonic()
+                elif beat is not None and time.monotonic() - beat_changed > 600:
+                    raise RuntimeError(f"stopped waiting for {name}: {peer} stopped sending heartbeats")
             await asyncio.sleep(15)
         raise TimeoutError(f"{name} did not appear within {timeout}s")
 
@@ -388,6 +400,8 @@ async def node(
     def ts(event: str) -> None:
         print(f"STARTUP {int(time.time())} {role} {event}", flush=True)
 
+    peer_role = "b" if role == "a" else "a"
+
     env = dict(os.environ)
     mc_libs = f"{MC_DIR}/mooncake:{MC_DIR}/mooncake_transfer_engine_rocm.libs"
     # The cluster's object store credentials and endpoint when it sets them, and
@@ -408,6 +422,19 @@ async def node(
 
     def upload(path: str) -> None:
         sh(f"{s5} cp {shlex.quote(path)} {shlex.quote(res)}/{role}/", check=False)
+
+    # A heartbeat from a thread, since long steps block this task's event loop. The
+    # other node stops waiting once it stops changing, for example if this pod is killed.
+    def heartbeat() -> None:
+        path, n = f"{CACHE_DIR}/heartbeat-{role}.json", 0
+        while not stop_sampling.is_set():
+            n += 1
+            with open(path, "w") as f:
+                json.dump({"n": n}, f)
+            sh(f"{s5} cp {path} {shlex.quote(res)}/heartbeat-{role}.json >/dev/null 2>&1", check=False)
+            stop_sampling.wait(60)
+
+    threading.Thread(target=heartbeat, daemon=True).start()
 
     procs: list[subprocess.Popen] = []
     vllm: dict = {}
@@ -476,7 +503,7 @@ async def node(
             await store.put("master.json", {"addr": f"{ip}:{MASTER_PORT}"})
             master = f"{ip}:{MASTER_PORT}"
         else:
-            master = (await store.wait("master.json", timeout=3 * 3600, abort="DONE.json"))["addr"]
+            master = (await store.wait("master.json", timeout=3 * 3600, abort="DONE.json", peer=peer_role))["addr"]
 
         mc_cfg = f"{CACHE_DIR}/mooncake.json"
         with open(mc_cfg, "w") as f:
@@ -560,11 +587,11 @@ async def node(
         if role == "b":
             # One round per config: a names the round, b restarts vLLM with its environment.
             for i in range(len(b_configs)):
-                got = await store.wait(f"round-{i}.json", timeout=3 * 3600, abort="DONE.json")
+                got = await store.wait(f"round-{i}.json", timeout=3 * 3600, abort="DONE.json", peer=peer_role)
                 stop_vllm()
                 await start_vllm(f"round{i}", got["env"])
                 await store.put(f"ready-b-{i}.json", {"url": f"http://{ip}:{VLLM_PORT}", "ts": time.time()})
-            await store.wait("DONE.json", timeout=3 * 3600, alive=alive)
+            await store.wait("DONE.json", timeout=3 * 3600, alive=alive, peer=peer_role)
             windows = (await store.get("windows.json")) or []
             return json.dumps([{"role": "b", **w, **_net_rates(samples, w["start"], w["end"])} for w in windows])
 
@@ -572,7 +599,7 @@ async def node(
         rows = []
         for i, extra_env in enumerate(b_configs):
             await store.put(f"round-{i}.json", {"env": extra_env})
-            peer = await store.wait(f"ready-b-{i}.json", timeout=3 * 3600, alive=alive, abort="failed-b.json")
+            peer = await store.wait(f"ready-b-{i}.json", timeout=3 * 3600, alive=alive, abort="failed-b.json", peer=peer_role)
             out = f"{out_dir}/result-{i}.json"
             client_cfg = {
                 "served_name": SERVED_NAME,
