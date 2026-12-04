@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte==2.15.0",
+#    "flyte>=2.15.0",
 #    "kubernetes",
 # ]
 # ///
@@ -26,7 +26,9 @@ node b restarts vLLM with them, and node a sends new documents, then b loads
 them from the pool. Both nodes record their network throughput during each
 phase, which shows whether loading from the pool is limited by the network.
 
-Results, vLLM logs and the Mooncake master log go under the results prefix.
+Results, vLLM logs and the Mooncake master log go under <results prefix>/<run name>/,
+which is also where the two tasks find each other, so a rerun never reads an
+earlier run's files.
 Both tasks exit when the test ends, which releases the nodes.
 
 The Pensando NICs on these nodes cannot register a large host-memory pool for
@@ -76,7 +78,7 @@ image = (
             f" || uv pip install --no-deps --python /opt/runtime-venv/bin/python --target {MC_DIR} {MOONCAKE}",
         ]
     )
-    .with_pip_packages("flyte==2.15.0", "kubernetes")
+    .with_pip_packages("flyte>=2.15.0", "kubernetes")
 )
 
 # Without these, Mooncake's TCP transport uses one I/O thread and one
@@ -611,6 +613,8 @@ async def pool_test(
     vllm_extra: list[str] = [],
     b_configs: list[dict[str, str]] = [{}],
 ) -> list[str]:
+    # Each run coordinates under its own prefix, so files from an earlier run are never read.
+    results = f"{results.rstrip('/')}/{flyte.ctx().action.run_name}"
     args = (model, compile_remote, results, docs, concurrency, segment_gb, vllm_extra, b_configs)
     return list(await asyncio.gather(node("a", *args), node("b", *args)))
 
@@ -642,3 +646,4 @@ if __name__ == "__main__":
         b_configs=json.loads(a.b_configs),
     )
     print(run.name, run.url)
+    print("results:", f"{a.results.rstrip('/')}/{run.name}")

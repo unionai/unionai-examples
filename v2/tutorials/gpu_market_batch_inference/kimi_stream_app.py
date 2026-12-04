@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte>=2.13.1",
+#    "flyte>=2.13.2",
 #    "kubernetes",
 # ]
 # ///
@@ -71,7 +71,7 @@ import asyncio, json, sys
 from flyteplugins.vllm.model_streamer import engine_args
 model, meta, node_cache, chunk, concurrency = sys.argv[1:6]
 print(json.dumps(asyncio.run(engine_args(
-    model, local_dir=meta, node_cache_dir=node_cache or None,
+    model, local_dir=meta, **({"node_cache_dir": node_cache} if node_cache else {}),
     chunk_size=int(chunk) if chunk else None, max_concurrency=int(concurrency) if concurrency else None,
 ))))
 EOF

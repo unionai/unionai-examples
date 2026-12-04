@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#    "flyte==2.15.0",
+#    "flyte>=2.15.0",
 #    "kubernetes",
 # ]
 # ///
@@ -14,8 +14,8 @@ addresses belong to the host's network namespace, which the pod is not in.
 Knative apps cannot use the host network on this cluster, so this runs as two
 Flyte tasks instead, a and b, each on its own node with hostNetwork set.
 
-Each task records its RDMA devices and addresses, publishes them under the
-results prefix, and waits for the other. Then a drives these tests against b:
+Each task records its RDMA devices and addresses, publishes them under
+<results prefix>/<run name>/, and waits for the other. Then a drives these tests against b:
 
 - RDMA write bandwidth on each NIC pair, all pairs at once, and one cross-rail pair.
 - RDMA write latency at 64 KB and 4 MB.
@@ -67,7 +67,7 @@ image = (
             f" || uv pip install --python /opt/runtime-venv/bin/python --target /opt/mc {MOONCAKE}",
         ]
     )
-    .with_pip_packages("flyte==2.15.0", "kubernetes")
+    .with_pip_packages("flyte>=2.15.0", "kubernetes")
 )
 
 
@@ -367,6 +367,8 @@ async def node(role: str, results: str, mode: str = "full") -> str:
 
 @driver_env.task
 async def probe(results: str, mode: str = "full") -> list[str]:
+    # Each run coordinates under its own prefix, so files from an earlier run are never read.
+    results = f"{results.rstrip('/')}/{flyte.ctx().action.run_name}"
     return list(await asyncio.gather(node("a", results, mode), node("b", results, mode)))
 
 
@@ -378,3 +380,4 @@ if __name__ == "__main__":
     flyte.init_from_config()
     run = flyte.with_runcontext(queue=QUEUE).run(probe, results=a.results, mode=a.mode)
     print(run.name, run.url)
+    print("results:", f"{a.results.rstrip('/')}/{run.name}")

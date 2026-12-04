@@ -19,7 +19,8 @@ leaves its log behind.
 A small status server on the app port stays up the whole time, so the app
 stays healthy while vLLM restarts, and serves the results directory.
 
-    uv run kimi_sweep.py --model <model path> --results <object store prefix>
+    uv run kimi_sweep.py --model <model path> --results <object store prefix> \
+        --compile-cache <object store prefix>
 """
 
 import argparse

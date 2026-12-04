@@ -136,13 +136,18 @@ single task, without shards or traces.
   each of several settings in turn and measures the KV cache under load,
   without redeploying.
 - `kimi_stream_app.py` serves Kimi K3 with flyteplugins-vllm's streaming
-  loader. With `--node-cache-dir`, the first GPU on the node downloads the
-  checkpoint once and every GPU loads from there; see its docstring for the
-  read settings and the plugin version it needs.
+  loader. With `--node-cache-dir`, the checkpoint is downloaded to the node once,
+  before vLLM starts, and every GPU loads it from there; see its docstring for
+  the read settings and the plugin version it needs.
 
 ## Experiments
 
-These measure the cluster rather than run a batch. Each needs two GPU nodes.
+These measure the cluster rather than run a batch. Each needs two GPU nodes,
+and each run writes under its own subprefix of `--results`, which the script
+prints. `kv_rdma_probe.py` runs on the host network with the `IPC_LOCK`
+capability and requests the `rdma/rdma_shared_device_ib` resource, so it needs
+a cluster that allows host-network pods and runs the RDMA shared device plugin.
+`kv_fabric_probe.py` also adds `IPC_LOCK` and requests that resource.
 
 - `kv_fabric_probe.py` measures the network between two app pods: TCP over the
   pod network, and RDMA on the Pensando NICs.

@@ -19,14 +19,17 @@ file under the results prefix. Then a drives the tests against b:
 - One cross-rail pair, which shows whether NIC i can reach a different NIC on the peer.
 - RDMA write latency at KV-chunk sizes.
 
-Everything lands under the results prefix as it finishes. Afterwards both pods
-stay idle until the apps are stopped.
+Everything lands under <results prefix>/<run id>/ as it finishes, which is also
+where the pods find each other, so a new deployment never reads an earlier one's
+files. The run id is printed; to deploy a and b separately, pass the same
+`--run-id` to both. Afterwards both pods stay idle until the apps are stopped.
 
     uv run kv_fabric_probe.py --results <object store prefix>
 """
 
 import argparse
 import os
+import time
 
 import flyte
 import flyte.app
@@ -104,21 +107,44 @@ def fetch(remote):
 
 
 # Health and control endpoint. The peer asks b to start perftest servers here.
+# The app URL is public, so /serve needs the API key both pods share, accepts
+# only the perftest tools and numeric arguments, and runs them without a shell.
+TOOLS = {"ib_write_bw", "ib_write_lat"}
+TOKEN = re.compile(r"^(-[A-Za-z]|\d+)$")
+DEV = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def serve_perftest(q):
+    tool, args = q["tool"], q["args"].split("+")
+    if tool not in TOOLS or not all(TOKEN.match(a) for a in args):
+        raise ValueError("unsupported tool or arguments")
+    for spec in q["pairs"].split(","):
+        dev, gid, port = spec.split(":")
+        if not DEV.match(dev):
+            raise ValueError("bad device name")
+        log_file = open(f"{OUT}/server-{int(port)}.log", "w")
+        subprocess.Popen([tool, "-d", dev, "-i", "1", "-x", str(int(gid)), "-p", str(int(port)), "-F", "--report_gbits", *args],
+                         stdout=log_file, stderr=subprocess.STDOUT)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def reply(self, code, body):
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if self.path.startswith("/serve?"):
-            q = dict(kv.split("=", 1) for kv in self.path.split("?", 1)[1].split("&"))
-            for spec in q["pairs"].split(","):
-                dev, gid, port = spec.split(":")
-                cmd = f"{q['tool']} -d {dev} -i 1 -x {gid} -p {port} -F --report_gbits {q['args'].replace('+', ' ')}"
-                subprocess.Popen(["bash", "-c", f"exec {cmd} > {OUT}/server-{port}.log 2>&1"])
+            if self.headers.get("Authorization") != f"Bearer {os.environ['VLLM_API_KEY']}":
+                return self.reply(401, b"unauthorized\n")
+            try:
+                serve_perftest(dict(kv.split("=", 1) for kv in self.path.split("?", 1)[1].split("&")))
+            except (KeyError, ValueError) as e:
+                return self.reply(400, f"{e}\n".encode())
             time.sleep(2)
-        body = b"ok\n"
-        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
-        self.wfile.write(body)
+        self.reply(200, b"ok\n")
 
 
 socketserver.ThreadingTCPServer.allow_reuse_address = True
@@ -229,6 +255,14 @@ devs = rdma_devices()
 me = {"role": ROLE, "host": socket.gethostname(), "pod_ip": socket.gethostbyname(socket.gethostname()),
       "devices": devs, "ts": time.time()}
 put_json("inventory.json", inv)
+if ROLE == "b":
+    # Listen before telling a where to find us, so a's first iperf3 run connects.
+    subprocess.Popen(["bash", "-c", f"exec iperf3 -s > {OUT}/iperf3-server.log 2>&1"])
+    for _ in range(30):
+        try:
+            socket.create_connection(("127.0.0.1", 5201), timeout=2).close(); break
+        except OSError:
+            time.sleep(1)
 put_json("peer.json", me, sub="peers/")
 log("devices", [(d["dev"], d["state"], d["rate"], d["roce_v2_gid"]) for d in devs])
 
@@ -266,7 +300,9 @@ def lat_us(out):
 def peer_serve(tool, pairs, args):
     import urllib.request
     q = f"tool={tool}&args={args.replace(' ', '+')}&pairs={','.join(pairs)}"
-    urllib.request.urlopen(f"http://{peer['pod_ip']}:{PORT}/serve?{q}", timeout=30).read()
+    req = urllib.request.Request(f"http://{peer['pod_ip']}:{PORT}/serve?{q}",
+                                 headers={"Authorization": f"Bearer {os.environ['VLLM_API_KEY']}"})
+    urllib.request.urlopen(req, timeout=30).read()
 
 
 if ROLE == "a" and peer:
@@ -323,7 +359,6 @@ if ROLE == "a" and peer:
         record("rdma", 1, "no ACTIVE ionic device with a routable RoCE v2 GID on one side")
     put_json("DONE", {"ts": time.time()})
 elif ROLE == "b":
-    subprocess.Popen(["bash", "-c", f"exec iperf3 -s > {OUT}/iperf3-server.log 2>&1"])
     put_json("results.json", results)
 
 # Stay up so the app stays healthy until it is stopped.
@@ -376,9 +411,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", required=True, help="Object store prefix for the reports")
     parser.add_argument("--roles", default="a,b")
+    parser.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"), help="Subprefix shared by a and b")
     a = parser.parse_args()
 
     flyte.init_from_config()
+    results = f"{a.results.rstrip('/')}/{a.run_id}"
+    print("results:", results)
     for role in a.roles.split(","):
-        app = flyte.serve(probe_app(role, a.results))
+        app = flyte.serve(probe_app(role, results))
         print(role, app.url if hasattr(app, "url") else app)

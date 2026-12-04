@@ -12,6 +12,8 @@ node's prompts in `streams` contiguous chunks, each chunk in sub-batches of
 `sub_batch` requests at a time. It does this once with prefix routing and once
 with spread routing, on different documents so the second run cannot reuse the
 first run's cache, and reports wall time and vLLM's cache counters per node.
+Each invocation picks a new seed, so a rerun against the same apps does not
+find its documents already cached; pass `--seed` to repeat a run exactly.
 
     uv run routing_bench.py --endpoint <url a> <url b> --docs 600 --questions 8
 """
@@ -20,6 +22,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import time
 
 import flyte
@@ -87,18 +90,23 @@ async def bench(
     sub_batch: int = 64,
     max_tokens: int = 64,
     routings: list[str] = ["prefix", "spread"],
+    seed: int = 100,
 ) -> str:
     await asyncio.gather(*(warm_up(e) for e in endpoints))
     rows = []
     for k, routing in enumerate(routings):
-        prompts = make_document_prompts(docs, questions, seed=100 + k)
-        per_node = route(prompts, len(endpoints), routing, seed=100 + k)
+        prompts = make_document_prompts(docs, questions, seed=seed + k)
+        per_node = route(prompts, len(endpoints), routing, seed=seed + k)
         before = {e: await cache_counters(e) for e in endpoints}
         start = time.time()
         node_times = {}
         failures: list[str] = []
 
         async def run(e: str, ps: list[dict]) -> None:
+            if not ps:
+                # Routing can leave a node with nothing to do, for example with fewer documents than nodes.
+                node_times[e] = {"wall_s": 0.0, "p50_s": None}
+                return
             t0 = time.time()
             lat = await send_node(e, ps, streams, sub_batch, max_tokens, failures)
             node_times[e] = {"wall_s": round(time.time() - t0, 1), "p50_s": round(sorted(lat)[len(lat) // 2], 2)}
@@ -135,10 +143,14 @@ if __name__ == "__main__":
     parser.add_argument("--docs", type=int, default=600)
     parser.add_argument("--questions", type=int, default=8)
     parser.add_argument("--routings", default="prefix,spread")
+    parser.add_argument("--seed", type=int, default=None, help="Document seed (default: a new one each run)")
     a = parser.parse_args()
+    # Seeds are spaced by the number of routings, so the runs in one invocation never share documents.
+    seed = a.seed if a.seed is not None else random.randrange(1, 1_000_000) * 16
+    print("seed", seed)
     flyte.init_from_config()
     run = flyte.run(
         bench, endpoints=[e.rstrip("/") for e in a.endpoint], docs=a.docs, questions=a.questions,
-        routings=a.routings.split(","),
+        routings=a.routings.split(","), seed=seed,
     )
     print(run.name, run.url)
