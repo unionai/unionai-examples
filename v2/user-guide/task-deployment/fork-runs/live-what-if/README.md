@@ -17,9 +17,6 @@ step sleeps a little so you have time to fork while the run is going.
 
 - A Union backend. Forking is remote-only.
 - `flyteplugins-union` 0.24.0 or later on the machine you fork from (`pip install flyteplugins-union`).
-- Forking a run that is still running has to be enabled for your organization. Without it, a fork
-  of a running run is refused with "Forking a running run is not enabled for this organization",
-  and you can still fork either workload once it finishes.
 
 ## The agent: what if it had done something else?
 
