@@ -2,7 +2,7 @@
 
 The agent (``flyte.ai.agents.Agent`` in ``code_mode``) writes Python
 orchestration code that calls these tools; that code runs in the Monty
-sandbox, which allows no imports, no IO, and no network, so the only things the
+sandbox, which allows only a standard-library subset, no IO, and no network, so the only things the
 generated code can touch are the tools registered in ``analysis.py``.
 
 Two kinds of tools, on purpose:
@@ -10,10 +10,10 @@ Two kinds of tools, on purpose:
 * The **fetch** is a Yahoo Finance MCP tool (``yf_get_historical_stock_prices``),
   registered on the agent via ``mcp_servers`` in ``analysis.py``. It is the only
   path to the network — the sandbox has none — so it is the agent's live data
-  source. It returns a raw JSON *string* of closing prices; the sandbox does not
-  parse it (it has no ``json``), it just hands it to ``query``.
+  source. It returns a raw JSON *string* of closing prices; the generated code
+  does not parse it, it just hands it to ``query``.
 * ``query`` runs read-only DuckDB SQL over the fetched series. In ``analysis.py``
-  it is a durable ``@env.task``, so the heavy analytics (moving averages,
+  it awaits the durable ``@env.task`` ``_query_task``, so the heavy analytics (moving averages,
   volatility, drawdowns, cross-ticker joins) run as a tracked, cached Flyte task.
   It parses the raw MCP strings into a ``prices`` table before running the SQL —
   the messy reshape lives here, where pandas is available, not in the sandbox.
@@ -145,7 +145,7 @@ async def run_sql(sql: str, series: dict[str, str]) -> list:
     import pandas as pd
 
     # Parse each ticker's raw MCP payload into rows and stack them into one table.
-    # This reshape needs json + pandas, which the Monty sandbox lacks — so it runs
+    # This reshape needs pandas, which the Monty sandbox lacks — so it runs
     # here, in the durable task, not in the model's generated code.
     frames = []
     for ticker, raw in series.items():
