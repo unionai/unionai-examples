@@ -18,7 +18,7 @@ from images import CPU_IMAGE, CUDA_IMAGE, ROCM_IMAGE
 CLUSTER = os.getenv("CLUSTER", "demo")
 QUEUE = os.getenv("GPU_QUEUE") or None
 GPUS_PER_NODE = 8 if CLUSTER == "amd" else 1
-# Pin prebuilt image URIs (python build.py prints them). A pool's builder can't always push, so build off-queue first.
+# Pin prebuilt image URIs (flyte.build(images.ROCM_IMAGE).uri). If a pool's builder can't push to its registry, build on another queue first.
 GPU_IMAGE_URI = os.getenv("GPU_IMAGE_URI")
 CPU_IMAGE_URI = os.getenv("CPU_IMAGE_URI")
 

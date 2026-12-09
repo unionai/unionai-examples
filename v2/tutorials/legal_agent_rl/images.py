@@ -8,11 +8,12 @@ The GPU images add vLLM and the training stack on top; ``ROCM_IMAGE`` for AMD In
 
 import flyte
 
-# LAB's sandbox image at the digest that `latest` pointed to on 2026-11-25 (harvey-labs v1.4.0, commit 7f9b1ee).
+# LAB's sandbox image at the digest that `latest` pointed to on 2026-11-25 (harvey-labs commit 7f9b1ee, lab_core version 1.4.0).
 LAB_SANDBOX = "ghcr.io/harveyai/lab-sandbox@sha256:13aaf4d0ba3fd0436a4f6a0793b3a35473bcc539bcbc079c977b47539e6ba1af"
 LAB_COMMIT = "7f9b1ee19f9224576a5a5143c4e6f75842ac7020"
-# lab_core 1.4.0 has no published wheel (the latest release is 1.3.0), so install it from the pinned commit with a
-# sparse clone that skips the 3 GB tasks/ tree. Tasks are fetched per run, at the same commit (lab_harness.fetch_lab).
+# Install lab_core from the pinned commit with a sparse clone that skips the 3 GB tasks/ tree. The v1.4.0 release wheel
+# is built from a later commit (580611b), not the code these results used. Tasks are fetched per run, at the same
+# commit (lab_harness.fetch_lab).
 _INSTALL_LAB_CORE = (
     "git clone -q --filter=blob:none --no-checkout https://github.com/harveyai/harvey-labs.git /tmp/hl && cd /tmp/hl"
     " && git sparse-checkout set --no-cone /lab_core/ /pyproject.toml /README.md /LICENSE"
