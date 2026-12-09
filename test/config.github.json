@@ -9,7 +9,13 @@
     ".pytest_cache",
     "test_",
     "_test.py",
-    ".github"
+    ".github",
+    "agentic_rl_sandboxes/branch.py",
+    "agentic_rl_sandboxes/concurrency.py",
+    "agentic_rl_sandboxes/ops.py",
+    "agentic_rl_sandboxes/train.py",
+    "gpu_market_batch_inference",
+    "swe_gym_sandboxes"
   ],
   "required_env_vars": {
     "PYTHONPATH": ".",

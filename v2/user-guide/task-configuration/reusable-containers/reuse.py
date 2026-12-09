@@ -11,8 +11,8 @@ import flyte
 from datetime import timedelta
 
 # {{docs-fragment env}}
-# Currently required to enable resuable containers
-reusable_image = flyte.Image.from_debian_base().with_pip_packages("unionai-reuse>=0.1.10")
+# Currently required to enable reusable containers
+reusable_image = flyte.Image.from_debian_base().with_pip_packages("unionai-reuse>=0.2.0")
 
 env = flyte.TaskEnvironment(
     name="reusable-env",
@@ -20,8 +20,8 @@ env = flyte.TaskEnvironment(
     reusable=flyte.ReusePolicy(
         replicas=2,                           # Create 2 container instances
         concurrency=1,                        # Process 1 task per container at a time
-        scaledown_ttl=timedelta(minutes=10),  # Individual containers shut down after 5 minutes of inactivity
-        idle_ttl=timedelta(hours=1)           # Entire environment shuts down after 30 minutes of no tasks
+        scaledown_ttl=timedelta(minutes=10),  # Individual containers shut down after 10 minutes of inactivity
+        idle_ttl=timedelta(hours=1)           # Entire environment shuts down after 1 hour of no tasks
     ),
     image=reusable_image  # Use the container image augmented with the unionai-reuse library.
 )
