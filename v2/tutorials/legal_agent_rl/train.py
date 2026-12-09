@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 
 import lab_harness as lh
 import servers
+from catalog import load as load_catalog
 from config import CLUSTER, PROPAGATE, gpu_env_kwargs
 from images import LAB_COMMIT
 
@@ -543,7 +544,7 @@ if __name__ == "__main__":
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--eval-tasks", type=int, default=48, help="held out: the sweep's tasks are never trained on")
     args = ap.parse_args()
-    catalog = json.load(open("lab_tasks.json"))["tasks"]
+    catalog = load_catalog()
     held_out = set(pick_tasks(catalog, args.eval_tasks))
     pool = [t for t in pick_tasks(catalog, 10_000) if t not in held_out]
     flyte.init_from_config(os.getenv("FLYTE_CONFIG"))

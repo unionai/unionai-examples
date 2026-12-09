@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 import lab_harness as lh
 import preference as pref
 import servers
+from catalog import load as load_catalog
 from config import PROPAGATE, cpu_env_kwargs, gpu_env_kwargs
 from images import LAB_COMMIT
 
@@ -309,7 +310,7 @@ if __name__ == "__main__":
     flyte.init_from_config(os.getenv("FLYTE_CONFIG"))
     tr = flyte.remote.Run.get(name=args.train_run).outputs()[0]
     cks = [Checkpoint(step=0)] + [Checkpoint(step=s, adapter=d) for s, d in sorted(tr.checkpoints.items())]
-    held = pick_tasks(json.load(open("lab_tasks.json"))["tasks"], args.eval_tasks)
+    held = pick_tasks(load_catalog(), args.eval_tasks)
     run = flyte.with_runcontext(queue=os.getenv("GPU_QUEUE") or None).run(
         matrix, cks, Suite(kind="lab", task_ids=held), Suite(kind="cuad"))
     print(run.name, run.url)

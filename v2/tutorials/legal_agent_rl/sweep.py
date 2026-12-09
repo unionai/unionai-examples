@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 import lab_harness as lh
 import servers
+from catalog import load as load_catalog
 from config import CLUSTER, PROPAGATE, cpu_env_kwargs, gpu_env_kwargs
 from images import LAB_COMMIT
 
@@ -284,9 +285,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=int, default=48)
     ap.add_argument("--samples", type=int, default=8)
-    ap.add_argument("--catalog", default="lab_tasks.json", help="python catalog.py writes it")
+    ap.add_argument("--catalog", default="lab_tasks.json", help="built from LAB on first run")
     args = ap.parse_args()
-    task_ids = pick_tasks(json.load(open(args.catalog))["tasks"], args.tasks)
+    task_ids = pick_tasks(load_catalog(args.catalog), args.tasks)
     flyte.init_from_config(os.getenv("FLYTE_CONFIG"))
     cfg = (default_config if CLUSTER == "amd" else demo_config)(task_ids, args.samples)
     run = flyte.with_runcontext(queue=os.getenv("GPU_QUEUE") or None).run(sweep, cfg)

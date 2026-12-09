@@ -3,6 +3,9 @@ GitHub's tree API.
 
     python catalog.py                # writes lab_tasks.json next to this file
 
+sweep.py, train.py and checkpoints.py call ``load()``, which builds it on first run, so running this by hand is
+optional.
+
 Fetches only the task.json blobs (a few MB) and one tree listing per practice area, so it runs in a minute on a
 laptop. ``sweep.pick_tasks`` samples from the result.
 """
@@ -83,8 +86,27 @@ def _document_sizes(commit: str, run) -> dict[str, list[tuple[str, int]]]:
     return sizes
 
 
-if __name__ == "__main__":
+CATALOG = Path(__file__).with_name("lab_tasks.json")
+
+
+def write(out: Path = CATALOG) -> list[dict]:
     rows = build()
-    out = Path(__file__).with_name("lab_tasks.json")
     out.write_text(json.dumps({"commit": LAB_COMMIT, "tasks": rows}, indent=0))
     print(f"{len(rows)} tasks, {sum(r['n'] for r in rows)} criteria -> {out}")
+    return rows
+
+
+def load(path: str | Path = CATALOG) -> list[dict]:
+    """The task catalog. The first run builds it from LAB (about a minute) and caches it next to this file; a cache
+    built from another LAB commit is rebuilt."""
+    path = Path(path)
+    if path.exists():
+        data = json.loads(path.read_text())
+        if data.get("commit") == LAB_COMMIT:
+            return data["tasks"]
+    print(f"Building {path.name} from LAB at {LAB_COMMIT[:7]} (first run, about a minute)")
+    return write(path)
+
+
+if __name__ == "__main__":
+    write()

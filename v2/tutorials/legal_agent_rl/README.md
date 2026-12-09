@@ -29,7 +29,7 @@ dozen turns. Numbers here describe this setup, not Harvey's.
 | `images.py` | GPU images built FROM LAB's sandbox image (pandoc, LibreOffice, parsers), plus vLLM 0.34 for ROCm or CUDA |
 | `lab_harness.py` | LAB in a pod: `PodSandbox` (LAB's sandbox interface without Podman), a rollout with token capture, an open-weight judge for LAB's grader, Harvey's reward terms |
 | `servers.py` | vLLM servers pinned to GPU sets inside one pod; LoRA hot-loading |
-| `catalog.py` | Profiles all 2,010 tasks without downloading documents → `lab_tasks.json` |
+| `catalog.py` | Profiles all 2,010 tasks without downloading documents → `lab_tasks.json`, built on first run and not committed |
 | `sweep.py` | Base rollouts × judges on one node; each rollout and grade is a `@flyte.trace` |
 | `reward_audit.py`, `audit.py` | Which reward term carries the GRPO advantage; judge noise as a share of it; judge agreement |
 | `padding.py` | The padding probe: does the rubric pay for non-responsive extra issues, and does a pairwise judge? |
