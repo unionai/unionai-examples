@@ -32,7 +32,7 @@ env = AppEnvironment(
     port=8080,
     resources=flyte.Resources(cpu=1, memory="2Gi"),
     parameters=[
-        # Connect to the batch pipeline output (list of report directories)
+        # Connect to the batch pipeline output: one directory, a subdirectory per report
         Parameter(
             name="reports",
             value=RunOutput(

@@ -50,23 +50,17 @@ def load_all_reports() -> list[dict]:
     if not reports_path or not os.path.exists(reports_path):
         return []
 
+    # The pipeline output holds one subdirectory per report. Search the whole
+    # tree, so the reports are found however deep the download placed them.
     reports = []
-
-    # Check if this is a single report directory (has report.md directly)
-    if os.path.exists(os.path.join(reports_path, "report.md")):
-        report = load_report_from_dir(reports_path)
-        if report:
-            report["name"] = "Report"
-            reports.append(report)
-    else:
-        # Batch output: scan subdirectories for reports
-        for entry in sorted(os.listdir(reports_path)):
-            entry_path = os.path.join(reports_path, entry)
-            report = load_report_from_dir(entry_path)
+    for root, dirs, files in os.walk(reports_path):
+        dirs.sort()
+        if "report.md" in files:
+            report = load_report_from_dir(root)
             if report:
                 reports.append(report)
 
-    return reports
+    return sorted(reports, key=lambda r: r["name"])
 # {{/docs-fragment load-reports}}
 
 
