@@ -11,7 +11,7 @@ import flyte
 from datetime import timedelta
 
 # {{docs-fragment env}}
-# Currently required to enable resuable containers
+# Currently required to enable reusable containers
 reusable_image = flyte.Image.from_debian_base().with_pip_packages("unionai-reuse>=0.2.0")
 
 env = flyte.TaskEnvironment(
