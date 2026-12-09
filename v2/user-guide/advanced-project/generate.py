@@ -23,6 +23,7 @@ A report generation pipeline that demonstrates Flyte 2.0's advanced features:
 import asyncio
 import json
 import os
+import re
 import tempfile
 from datetime import timedelta
 
@@ -191,10 +192,13 @@ async def call_llm(prompt: str, system: str, json_mode: bool = False) -> str:
         elif "summary" in system.lower():
             return MOCK_SUMMARY
         elif "revis" in system.lower():
-            # Return revised version with marker
-            return MOCK_REPORT.replace("## Introduction", "[REVISED]\n\n## Introduction")
+            # Return the draft with a revision marker
+            draft = prompt.split("CURRENT DRAFT:\n", 1)[-1]
+            return draft.replace("## Introduction", "[REVISED]\n\n## Introduction", 1)
         else:
-            return MOCK_REPORT
+            # Title the canned report with the requested topic
+            topic = prompt.rsplit("\n", 1)[-1]
+            return MOCK_REPORT.replace(MOCK_REPORT.splitlines()[0], f"# {topic}", 1)
 
     from openai import AsyncOpenAI
 
@@ -456,7 +460,7 @@ async def report_batch_pipeline(
     topics: list[str],
     max_iterations: int = 3,
     quality_threshold: int = 8,
-) -> list[Dir]:
+) -> Dir:
     """
     Generate reports for multiple topics in parallel.
 
@@ -470,7 +474,8 @@ async def report_batch_pipeline(
         quality_threshold: Minimum quality score to accept
 
     Returns:
-        List of directories, each containing a report's formatted outputs
+        One directory with a subdirectory per topic, each holding that
+        report's formatted outputs
     """
     print(f"Starting batch pipeline for {len(topics)} topics...")
 
@@ -491,8 +496,15 @@ async def report_batch_pipeline(
             for report in reports
         ])
 
+    # Collect the reports into one directory, a subdirectory per topic, so
+    # the pipeline has a single output an app can read
+    batch_dir = tempfile.mkdtemp()
+    for i, (topic, output) in enumerate(zip(topics, outputs), start=1):
+        slug = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")[:60]
+        await output.download(os.path.join(batch_dir, f"{i:02d}-{slug}"))
+
     print(f"Batch pipeline complete! Generated {len(outputs)} reports.")
-    return outputs
+    return await Dir.from_local(batch_dir)
 # {{/docs-fragment batch-pipeline}}
 
 
