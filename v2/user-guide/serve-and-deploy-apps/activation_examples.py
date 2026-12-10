@@ -59,13 +59,13 @@ deployments = flyte.deploy(
     version="v2.0.0",
 )
 
-# 2. Get the deployed app: flyte.deploy has already activated it
+# 2. Get the deployed app: flyte.deploy doesn't wait for it to start
 new_app = App.get(name="my-app")
-print(f"Active: {new_app.is_active()}")  # True
+print(f"Active: {new_app.is_active()}")  # May still show the previous revision's status
 
 # 3. Test endpoints, etc.
 
-print(f"Deployed and activated version {new_app.revision}")
+print(f"Deployed revision {new_app.revision}")
 # {{/docs-fragment typical-deployment-workflow}}
 
 
@@ -131,14 +131,12 @@ app_env = flyte.app.AppEnvironment(
 )
 
 if __name__ == "__main__":
-    flyte.init_from_config()
+    flyte.init_from_config(project="my-project", domain="production")
 
     # Deploy
     deployments = flyte.deploy(
         app_env,
         version="v1.0.0",
-        project="my-project",
-        domain="production",
     )
 
     # Get the deployed app
