@@ -59,9 +59,9 @@ deployments = flyte.deploy(
     version="v2.0.0",
 )
 
-# 2. Get the deployed app: flyte.deploy has already activated it
+# 2. Get the deployed app: flyte.deploy doesn't wait for it to start
 new_app = App.get(name="my-app")
-print(f"Active: {new_app.is_active()}")  # True
+print(f"Active: {new_app.is_active()}")  # May still show the previous revision's status
 
 # 3. Test endpoints, etc.
 
