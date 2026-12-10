@@ -62,6 +62,58 @@ async def validate_and_process(x: int) -> str:
 # {{/docs-fragment non-recoverable}}
 
 
+# {{docs-fragment system-retries}}
+@env.task(retries=flyte.RetryStrategy(count=3, on_system_error=2))
+async def train_on_gpu() -> str:
+    # count=3 -> up to 3 retries of user failures (an exception, an OOM kill, a timeout).
+    # on_system_error=2 -> the platform retries its own failures (a lost node, a spot
+    # preemption) at most twice for this task.
+    return await fetch_from_flaky_upstream()
+# {{/docs-fragment system-retries}}
+
+
+# {{docs-fragment system-retries-backoff}}
+@env.task(
+    retries=flyte.RetryStrategy(
+        count=3,
+        on_system_error=flyte.RetryStrategy(
+            count=2,
+            backoff=flyte.Backoff(base=timedelta(seconds=30)),  # wait 30s before each system retry
+        ),
+    ),
+)
+async def train_on_gpu_paced() -> str:
+    return await fetch_from_flaky_upstream()
+# {{/docs-fragment system-retries-backoff}}
+
+
+# {{docs-fragment no-system-retries}}
+@env.task(retries=flyte.RetryStrategy(count=0, on_system_error=0))
+async def run_once() -> str:
+    # One attempt, whatever the failure: no user retries and no system retries.
+    return await fetch_from_flaky_upstream()
+# {{/docs-fragment no-system-retries}}
+
+
+# {{docs-fragment override-retries}}
+@env.task
+async def nightly_refresh() -> list[str]:
+    # More user retries for this call only. The system retry limit stays at the platform default.
+    patient = await call_service.override(retries=6)()
+
+    # Fewer user retries and no system retries for this call only.
+    strict = await call_service.override(
+        retries=flyte.RetryStrategy(count=1, on_system_error=0),
+    )()
+
+    # Keep the task's user retries and lower only its system retries.
+    capped = await train_on_gpu.override(
+        retries=flyte.RetryStrategy(count=3, on_system_error=1),
+    )()
+    return [patient, strict, capped]
+# {{/docs-fragment override-retries}}
+
+
 # {{docs-fragment run}}
 if __name__ == "__main__":
     flyte.init_from_config()
