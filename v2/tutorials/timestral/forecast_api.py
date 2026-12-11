@@ -221,8 +221,9 @@ app_env = FastAPIAppEnvironment(
             name="model", value="mistralai/Timestral-28M", env_var="TIMESTRAL_MODEL"
         ),
     ],
-    # Keep one replica warm, add a replica for every 32 requests in flight (up to
-    # four), and scale back down after five idle minutes.
+    # Keep one replica warm, add replicas when the average passes about 22 requests
+    # in flight per replica (70% of the target of 32, up to four replicas), and scale
+    # back down after five idle minutes.
     scaling=flyte.app.Scaling(
         replicas=(1, 4),
         metric=flyte.app.Scaling.Concurrency(val=32),
