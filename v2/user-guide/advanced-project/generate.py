@@ -321,9 +321,9 @@ async def refine_report(
     """
     Iteratively refine a report until it meets the quality threshold.
 
-    This task runs in a reusable container because it makes multiple LLM calls
-    in a loop. The traced helper functions provide checkpointing, so if the
-    task fails mid-loop, completed LLM calls won't be re-run on retry.
+    It makes multiple LLM calls in a loop, so on a Union backend it runs in a
+    reusable container. The traced helper functions provide checkpointing, so if
+    the task fails mid-loop, completed LLM calls won't be re-run on retry.
 
     Args:
         topic: The topic to write about
