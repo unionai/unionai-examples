@@ -14,7 +14,7 @@ import pathlib
 import flyte
 
 # {{docs-fragment env}}
-# The gateway's endpoint, from Settings > LLM Gateway in the Union console.
+# The gateway's endpoint, from Settings > Inference Gateway in the Union console.
 GATEWAY_URL = "https://<your-gateway-endpoint>"
 
 env = flyte.TaskEnvironment(
