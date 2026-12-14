@@ -14,7 +14,7 @@ import flyte.app
 image = flyte.Image.from_debian_base(python_version=(3, 12)).with_pip_packages("streamlit==1.41.1")
 
 # The `App` declaration.
-# Uses the `ImageSpec` declared above.
+# Uses the `Image` declared above.
 # In this case we do not need to supply any app code
 # as we are using the built-in Streamlit `hello` app.
 app_env = flyte.app.AppEnvironment(
