@@ -102,7 +102,8 @@ async def clone_at_head(repo: str) -> str:
     from flyteplugins.github import clone_url, mint_installation_token
 
     # mint_installation_token is synchronous; run it off the event loop.
-    # It returns None if the App credentials are missing.
+    # Without the App credentials it falls back to GITHUB_TOKEN, then GH_TOKEN,
+    # and returns None only if neither is set.
     token = await asyncio.to_thread(mint_installation_token)
     url = clone_url(repo, token)
     # Never return or log the token itself.
