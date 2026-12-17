@@ -3,6 +3,7 @@
 # dependencies = [
 #    "flyte>=2.13.0",
 #    "pydantic",
+#    "kubernetes",
 # ]
 # main = "screen"
 # params = ""
