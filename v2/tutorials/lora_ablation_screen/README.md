@@ -14,9 +14,10 @@ screen is only useful if it ranks the arms the way the expensive runs do. This e
 - **Task.** GRPO on [MATH](https://huggingface.co/datasets/EleutherAI/hendrycks_math) levels 3–5, problems whose
   reference answer is an integer (exact-match reward on the last `\boxed{}`). Completion lengths vary by an order of
   magnitude within a batch, which is what the aggregation choice acts on. Qwen3 chat template, thinking off,
-  1,024-token completions (an overlong completion scores 0).
+  3,072-token completions (an overlong completion scores 0).
 - **Arms.** Each aggregation is trained at full weight and as a LoRA adapter on every linear layer at ranks 16, 64
-  and 256 (alpha 32). 30 GRPO steps of 16 prompts × 8 samples, on-policy (temperature 1, no top-p/top-k).
+  and 256 (alpha 32). 30 GRPO steps of 16 prompts × 16 samples, on-policy (temperature 1, no top-p/top-k). Prompts whose
+  samples all score the same are dropped and refilled, so every step trains on 16 groups with signal.
 - **Seeds are paired.** Seed *s* fixes the prompt order and the LoRA initialization, so every arm with seed *s* sees
   the same prompts. Five seeds per arm; differences between aggregations are taken within a seed.
 - **Learning rates are tuned per family, not borrowed.** Full weight and each LoRA rank get a three-point sweep
@@ -58,12 +59,17 @@ model to host RAM while vLLM samples.
 ## Run it
 
 ```bash
-python lora_screen.py                          # Qwen3-0.6B: full + LoRA r16/r64/r256, one L4 per arm
-python lora_screen.py --model Qwen/Qwen3-4B    # one L40S per arm
-python lora_screen.py --scale                  # 0.6B, 4B and 8B in one run, with a side-by-side report
+python lora_screen.py --model Qwen/Qwen3-0.6B --ranks 16 --seeds 3   # 24 arms: a small first run
+python lora_screen.py                          # Qwen3-0.6B: full + LoRA r16/r64/r256, 72 arms, one L4 per arm
+python lora_screen.py --model Qwen/Qwen3-4B    # 72 arms, one L40S per arm
+python lora_screen.py --scale                  # 0.6B, 4B and 8B in one run (216 arms), side-by-side report
 ```
 
+Arm counts include the learning-rate sweep. `--ranks` and `--seeds` apply to every size under `--scale`. Each
+8B full-weight arm can take most of a day on an L40S, so start small and check the arm count before `--scale`.
+
 Needs a Hugging Face token secret named `HF_TOKEN`. Runs on a GPU cluster only: torch, transformers, peft and vLLM
-are imported inside the tasks and come from the image, so the PEP 723 header lists only what the launcher imports.
+are imported inside the tasks and come from the image, so the PEP 723 header lists only what the launcher imports
+(including `kubernetes`, for the pod template).
 
 <!-- RESULTS -->

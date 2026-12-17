@@ -106,8 +106,8 @@ def analyze(acc: dict[str, dict[str, dict[int, float]]], reference: str = "full"
     if ref:
         for f in fams:
             pf = out["per_family"][f]
-            pf["tau_observed"] = kendall_tau(pf["ranking"], ref["ranking"]) if len(pf["ranking"]) == len(aggs) \
-                else float("nan")
+            pf["tau_observed"] = kendall_tau(pf["ranking"], ref["ranking"]) \
+                if len(pf["ranking"]) == len(ref["ranking"]) == len(aggs) else float("nan")
             pf["same_winner_observed"] = bool(pf["ranking"]) and pf["ranking"][0] == ref["ranking"][0]
             # Pairwise sign agreement with the reference, and how many of the reference's pairs are resolved.
             ref_pairs = {(p["a"], p["b"]): p for p in ref["pairs"]}

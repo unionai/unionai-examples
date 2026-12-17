@@ -474,7 +474,7 @@ async def train_arm(base: flyte.io.Dir, arm: Arm, cfg: ScreenConfig, train: list
                 rewards.append(r)
         adv = advantages(rewards, groups, cfg.std_norm)
         lengths = [len(c) for _, c in seqs]
-        weights = sequence_weights(lengths, groups, arm.loss_agg)
+        weights = sequence_weights(lengths, groups, arm.loss_agg) if seqs else []
 
         pol.before_training()
         t0 = time.monotonic()
@@ -708,11 +708,12 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B", choices=sorted(ARCH))
     ap.add_argument("--ranks", type=int, nargs="+", default=[16, 64, 256])
     ap.add_argument("--seeds", type=int, default=5)
-    ap.add_argument("--scale", action="store_true", help="0.6B, 4B and 8B in one run")
+    ap.add_argument("--scale", action="store_true",
+                    help="0.6B, 4B and 8B in one run, with --ranks and --seeds (ignores --model)")
     a = ap.parse_args()
     flyte.init_from_config()
+    plan = Plan(lora_ranks=a.ranks, seeds=list(range(a.seeds)))
     if a.scale:
-        print(flyte.run(scale_screen).url)
+        print(flyte.run(scale_screen, requests=[ScaleRequest(cfg=r.cfg, plan=plan) for r in DEFAULT_SCALE]).url)
     else:
-        print(flyte.run(screen, cfg=ScreenConfig(base_model=a.model),
-                        plan=Plan(lora_ranks=a.ranks, seeds=list(range(a.seeds)))).url)
+        print(flyte.run(screen, cfg=ScreenConfig(base_model=a.model), plan=plan).url)
