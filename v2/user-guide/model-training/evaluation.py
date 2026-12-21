@@ -97,7 +97,7 @@ class Metrics:
 
 @metrics_env.task
 async def compute_metrics(predictions: pd.DataFrame) -> Metrics:
-    """Compute metrics from stored predictions. Changing a metric reruns only this task."""
+    """Compute metrics from stored predictions."""
     from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 
     y, y_hat = predictions["label"], predictions["prediction"]
