@@ -25,9 +25,13 @@ flyte run --local v2/tutorials/inventory_report/main.py main --fee_cents=2000
 
 The contract now costs **$33.19** per month. The fee belongs to the [report task](https://www.union.ai/docs/v2/union/user-guide/tasks/task-programming/reports/), so changing it leaves the [simulation cache key](https://www.union.ai/docs/v2/union/user-guide/tasks/task-configuration/caching/) unchanged. Try `--stock=600` to cover the maximum possible demand.
 
-## Reuse a completed forecast
+## Optional · Reuse a completed forecast from Primitive
 
-If another application already ran the [inventory calculation](https://github.com/primitivesystemsdev/examples/blob/59a3d6674945484f258692d3c283a6780569455d/jobs/inventory.ts) on Primitive, `resume` can price its result instead. Use only synthetic runs you own with 100,000 trials. Take the project, version and run IDs from the same saved request. The result does not identify the original stock level.
+Skip this section to run the whole tutorial with Flyte alone. Use `resume` when your app already has a completed forecast and you want to change the fee without repeating the simulation.
+
+Primitive Systems maintains the external service and the [TypeScript inventory example](https://github.com/primitivesystemsdev/examples/blob/59a3d6674945484f258692d3c283a6780569455d/jobs/inventory.ts). Use a synthetic run you own with 100,000 trials. Check the user's access in the app before loading the saved request. Read access covers the project and environment. The result alone cannot tell you who requested the forecast or which stock level they chose.
+
+Use the project, version and run IDs from that same request. The local `resume` check used responses from the API handlers with synthetic data. It produced the same HTML report as `main`. Authentication against the live service hasn't been tested here.
 
 Only `read_result` requests the [Flyte secret](https://www.union.ai/docs/v2/union/user-guide/tasks/task-configuration/secrets/) `inventory-read`. For local execution, supply `INVENTORY_READ_KEY` through your environment using a development key with just the `read` scope. Keep the key out of task arguments. With the saved IDs in shell variables, this optional command reads the project identity and checks the run once.
 
