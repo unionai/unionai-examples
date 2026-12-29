@@ -9,9 +9,9 @@ env = flyte.TaskEnvironment(
     name="my_app",
     resources=flyte.Resources(memory="256Mi", cpu="1"),
     # my_lib is an editable path dep in pyproject.toml (so uv_build can find its source
-    # during image build). Its package files are also baked into the image at /root/my_lib/
+    # during image build). Its package files are also baked into the image at /home/flyte/my_lib/
     # via with_source_folder, so they're importable at runtime without relying on the
-    # editable install's .pth file (which points to a build-stage-only path).
+    # editable install's .pth file, which points to a path that exists only at build time.
     image=flyte.Image.from_debian_base()
     .with_uv_project(pyproject_file=MY_APP_ROOT / "pyproject.toml")
     .with_source_folder(MY_LIB_PKG)
