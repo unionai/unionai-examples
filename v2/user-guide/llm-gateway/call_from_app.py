@@ -30,7 +30,7 @@ async def ask(question: str) -> dict[str, str]:
     client = AsyncOpenAI(
         base_url=f"{GATEWAY_URL}/v1",
         api_key=os.environ["LLM_GATEWAY_KEY"],
-        # Tag requests so the console can break down spend by app.
+        # Tag requests with a custom dimension, which guardrails receive as metadata.
         default_headers={"x-un-dim-app": "support-bot"},
     )
     response = await client.chat.completions.create(
